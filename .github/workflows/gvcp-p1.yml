@@ -24,16 +24,24 @@ jobs:
           set -euxo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           export PATH="/opt/gcc-arm-none-eabi-10/bin:/github/home/.local/bin:$PATH"
-          ./waf configure --board SULILGH7-P1-P2 --no-submodule-update
-          ./waf rover
           mkdir -p firmware
+          ./waf configure --board SULILGH7-P1-P2 --bootloader --no-submodule-update
+          ./waf clean
+          ./waf bootloader
+          cp build/SULILGH7-P1-P2/bin/AP_Bootloader.bin firmware/
+          ./waf configure --board SULILGH7-P1-P2 --no-submodule-update
+          ./waf clean
+          ./waf rover
           cp build/SULILGH7-P1-P2/bin/ardurover.apj firmware/
+          cp build/SULILGH7-P1-P2/bin/ardurover.bin firmware/
+          python3 -c 'from pathlib import Path; import struct; b=Path("firmware/AP_Bootloader.bin").read_bytes(); a=Path("firmware/ardurover.bin").read_bytes(); assert 8 <= len(b) <= 0x20000; assert 8 <= len(a) <= 0x1e0000; assert 0x08000000 <= (struct.unpack_from("<I", b, 4)[0] & ~1) < 0x08020000; assert 0x08020000 <= (struct.unpack_from("<I", a, 4)[0] & ~1) < 0x08200000; print("Flash size and reset vector checks passed")'
+          printf 'AP_Bootloader.bin: 0x08000000\nardurover.bin: 0x08020000\n' > firmware/flash-addresses.txt
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
           git rev-parse HEAD > firmware/source-commit.txt
           cd firmware
-          sha256sum ardurover.apj > SHA256SUMS
+          sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: GVCP-P1-Rover-4.5.7-bench
+          name: GVCP-P1-Rover-4.5.7-SWD-bench
           path: firmware/
           if-no-files-found: error
