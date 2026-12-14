@@ -71,6 +71,11 @@ bool AP_Arming_Rover::gps_checks(bool display_failure)
 
 bool AP_Arming_Rover::pre_arm_checks(bool report)
 {
+    if (rover.g2.gvcp.enabled()) {
+        check_failed(report, "GVCP bench: drive locked");
+        return false;
+    }
+
     if (armed) {
         // if we are already armed then skip the checks
         return true;
@@ -116,6 +121,9 @@ void AP_Arming_Rover::update_soft_armed()
  */
 bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
 {
+    if (rover.g2.gvcp.enabled()) {
+        return false;
+    }
     if (!AP_Arming::arm(method, do_arming_checks)) {
         AP_Notify::events.arming_failed = true;
         return false;

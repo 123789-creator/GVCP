@@ -127,6 +127,13 @@ void Rover::rudder_arm_disarm_check()
 
 void Rover::read_radio()
 {
+    if (g2.gvcp.enabled()) {
+        // no RC input is used in GVCP local mode
+        AP_Notify::flags.failsafe_radio = false;
+        failsafe_trigger(FAILSAFE_EVENT_THROTTLE, "Radio", false);
+        return;
+    }
+
     if (!rc().read_input()) {
         // check if we lost RC link
         radio_failsafe_check(channel_throttle->get_radio_in());

@@ -3,6 +3,7 @@
 #include <AP_Common/AP_Common.h>
 
 #include "RC_Channel.h"
+#include "GVCP.h"
 #include <AC_Avoidance/AC_Avoid.h>
 #include "AC_Sprayer/AC_Sprayer.h"
 #include <AP_AIS/AP_AIS.h>
@@ -322,6 +323,9 @@ public:
 
     // Motor library
     AP_MotorsUGV motors;
+
+    // local vehicle control
+    GVCP gvcp;
 
     // steering and throttle controller
     AR_AttitudeControl attitude_control;

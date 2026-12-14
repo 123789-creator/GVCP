@@ -2,12 +2,18 @@
 
 void ModeManual::_exit()
 {
+    g2.gvcp.stop();
     // clear lateral when exiting manual mode
     g2.motors.set_lateral(0);
 }
 
 void ModeManual::update()
 {
+    if (g2.gvcp.enabled()) {
+        // local driving uses the scheduled GVCP task
+        return;
+    }
+
     float desired_steering, desired_throttle, desired_lateral;
     get_pilot_desired_steering_and_throttle(desired_steering, desired_throttle);
     get_pilot_desired_lateral(desired_lateral);

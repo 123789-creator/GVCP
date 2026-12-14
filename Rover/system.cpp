@@ -50,6 +50,9 @@ void Rover::init_ardupilot()
     // setup telem slots with serial ports
     gcs().setup_uarts();
 
+    // initialise local vehicle control after CAN manager setup
+    g2.gvcp.init();
+
 #if OSD_ENABLED == ENABLED
     osd.init();
 #endif

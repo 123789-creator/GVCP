@@ -5,6 +5,15 @@
 *****************************************/
 void Rover::set_servos(void)
 {
+    if (g2.gvcp.enabled()) {
+        // local driving uses CAN; keep the legacy PWM motor path disarmed
+        g2.motors.set_throttle(0);
+        g2.motors.set_steering(0);
+        g2.motors.set_lateral(0);
+        g2.motors.output(false, 0.0f, G_Dt);
+        return;
+    }
+
     // send output signals to motors
     if (motor_test) {
         motor_test_output();
