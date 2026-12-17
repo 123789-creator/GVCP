@@ -1,0 +1,58 @@
+name: GVCP P1 Rover build
+on:
+  push:
+    branches: [feature/proportional-throttle]
+    paths:
+      - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
+      - '.github/workflows/gvcp-p1.yml'
+      - 'gvcp-overlay/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container: ardupilot/ardupilot-dev-chibios:v0.1.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: shuixing-star/GVCP
+          ref: 63211fb285399f08818e9b022094b1772cfe362f
+          path: p1
+          persist-credentials: false
+          submodules: recursive
+      - name: Apply proportional pedal preview
+        run: cp gvcp-overlay/Rover/GVCP.{cpp,h} p1/Rover/
+      - name: Build Rover for P1
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cd p1
+          git config --global --add safe.directory "$PWD"
+          export PATH="/opt/gcc-arm-none-eabi-10/bin:/github/home/.local/bin:$PATH"
+          mkdir -p firmware
+          ./waf configure --board SULILGH7-P1-P2 --bootloader --no-submodule-update
+          ./waf clean
+          ./waf bootloader
+          cp build/SULILGH7-P1-P2/bin/AP_Bootloader.bin firmware/
+          ./waf configure --board SULILGH7-P1-P2 --no-submodule-update
+          ./waf clean
+          ./waf rover
+          cp build/SULILGH7-P1-P2/bin/ardurover.apj firmware/
+          cp build/SULILGH7-P1-P2/bin/ardurover.bin firmware/
+          python3 -c 'from pathlib import Path; import struct; b=Path("firmware/AP_Bootloader.bin").read_bytes(); a=Path("firmware/ardurover.bin").read_bytes(); assert 8 <= len(b) <= 0x20000; assert 8 <= len(a) <= 0x1e0000; assert 0x08000000 <= (struct.unpack_from("<I", b, 4)[0] & ~1) < 0x08020000; assert 0x08020000 <= (struct.unpack_from("<I", a, 4)[0] & ~1) < 0x08200000; print("Flash size and reset vector checks passed")'
+          printf 'AP_Bootloader.bin: 0x08000000\nardurover.bin: 0x08020000\n' > firmware/flash-addresses.txt
+          python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
+          git rev-parse HEAD > firmware/upstream-commit.txt
+          echo "$GITHUB_SHA" > firmware/source-commit.txt
+          cd firmware
+          sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GVCP-P1-Rover-4.5.7-SWD-bench
+          path: p1/firmware/
+          if-no-files-found: error
