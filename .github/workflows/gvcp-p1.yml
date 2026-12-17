@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          sparse-checkout: gvcp-overlay
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -25,7 +26,7 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - name: Apply proportional pedal preview
-        run: cp gvcp-overlay/Rover/GVCP.{cpp,h} p1/Rover/
+        run: cp gvcp-overlay/Rover/GVCP.cpp gvcp-overlay/Rover/GVCP.h p1/Rover/
       - name: Build Rover for P1
         shell: bash
         run: |
