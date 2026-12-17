@@ -27,6 +27,9 @@ jobs:
           submodules: recursive
       - name: Apply proportional pedal preview
         run: cp gvcp-overlay/Rover/GVCP.cpp gvcp-overlay/Rover/GVCP.h p1/Rover/
+      - name: Install AP2311 board definitions
+        run: |
+          cp gvcp-overlay/hwdef.dat gvcp-overlay/hwdef-bl.dat p1/libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/
       - name: Build Rover for P1
         shell: bash
         run: |
@@ -54,6 +57,6 @@ jobs:
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: GVCP-P1-Rover-4.5.7-SWD-bench
+          name: GVCP-P1-Rover-4.5.7-AP2311-SWD-bench
           path: p1/firmware/
           if-no-files-found: error
