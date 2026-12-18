@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AP_HAL/AP_HAL.h>
+#include "BenchSpeed.h"
 #include <AP_CANManager/AP_CANDriver.h>
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
@@ -33,6 +34,11 @@ private:
     AP_HAL::CANIface *_can_iface = nullptr;
     Motor _motor[2] {};
     uint8_t _heartbeat = 0;
+
+    // 仅由受控点动状态机使用，不对 Rover 或上位机提供裸转速接口。
+    BenchSpeed _jog;
+    bool send_command(int16_t rpm);
+    bool service_jog(const BenchSpeed::Limits &limits, bool permit);
 
     void handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_ms);
 };

@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/p1-ef-rpm-preview]
+    branches: [feature/p1-ef-jog-sim]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -29,7 +29,7 @@ jobs:
         run: |
           bash gvcp-overlay/test-preview.sh
           cp gvcp-overlay/Rover/GVCP.{cpp,h} p1/Rover/
-          cp gvcp-overlay/AP_MX_CAN/AP_MX_CAN.{cpp,h} p1/libraries/AP_MX_CAN/
+          cp gvcp-overlay/AP_MX_CAN/AP_MX_CAN.{cpp,h} gvcp-overlay/AP_MX_CAN/BenchSpeed.h p1/libraries/AP_MX_CAN/
         shell: bash
       - name: Install AP2311 board definitions
         run: |

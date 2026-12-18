@@ -108,11 +108,41 @@ bool AP_MX_CAN::stopped() const
 
 bool AP_MX_CAN::send_stop()
 {
+    _jog.reset();
+    return send_command(0);
+}
+
+bool AP_MX_CAN::service_jog(const BenchSpeed::Limits &limits, bool permit)
+{
+    const Motor &m = _motor[0];
+    const int16_t rpm = _jog.step(AP_HAL::millis(), limits, permit, healthy(),
+                                  m.rpm, m.current, m.voltage);
+    if (!send_command(rpm)) {
+        _jog.reset();
+        if (rpm != 0) {
+            (void)send_command(0);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool AP_MX_CAN::send_command(int16_t rpm)
+{
     if (_can_iface == nullptr || !_can_iface->is_initialized() || _can_iface->is_busoff()) {
         return false;
     }
-    // 唯一发送路径，固定为 239 节点停车帧。预览量不会传给此函数。
-    const uint8_t data[8] {0x00, 0x7D, 0x00, 0x7D, 0, 0, 0, _heartbeat++};
+    // 实机板级配置未验证。飞控构建只允许停车；非零帧仅交给主机模拟接口。
+#if !defined(GVCP_FAKE_CAN_TEST) || defined(CONFIG_HAL_BOARD)
+    if (rpm != 0) {
+        return false;
+    }
+#endif
+    // K2 V171 使用机械 RPM，小端偏移编码。停车必须同时清除 RUN 和速度位。
+    const uint16_t speed = uint16_t(32000 + int32_t(rpm));
+    const uint8_t mode = rpm == 0 ? 0U : 3U;
+    const uint8_t data[8] {0x00, 0x7D, uint8_t(speed), uint8_t(speed >> 8),
+                           mode, 0, 0, _heartbeat++};
     const uint32_t id = 0x0C0100D0U | (uint32_t(first_node) << 8);
     const AP_HAL::CANFrame frame(id | AP_HAL::CANFrame::FlagEFF, data, sizeof(data));
     return _can_iface->send(frame, AP_HAL::micros64() + 2000,

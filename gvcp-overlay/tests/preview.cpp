@@ -60,6 +60,8 @@ struct CANIface {
     enum CanIOFlags { AbortOnError };
     std::deque<CANFrame> rx;
     bool off=false,full=false;
+    int expected_rpm=0;
+    bool fail_once=false;
     unsigned sent=0, polls=0;
     bool is_initialized(){return true;}
     bool is_busoff(){return off;}
@@ -71,8 +73,14 @@ struct CANIface {
         f=rx.front(); rx.pop_front(); t=micros64(); return 1;
     }
     int send(const CANFrame &f,uint64_t,CanIOFlags){
-        const uint8_t stop[7]={0,125,0,125,0,0,0};
-        assert(f.id==0x8C01EFD0U && f.dlc==8 && !memcmp(f.data,stop,7));
+        assert(f.id==0x8C01EFD0U && f.dlc==8);
+        assert(f.data[0]==0 && f.data[1]==125 && !f.data[5] && !f.data[6]);
+        assert(int(f.data[2])+256*int(f.data[3])-32000==expected_rpm);
+        assert(f.data[4]==(expected_rpm==0 ? 0 : 3));
+        if (fail_once) {
+            assert(f.data[7]==uint8_t(sent)); ++sent;
+            fail_once=false; expected_rpm=0; return 0;
+        }
         assert(f.data[7]==uint8_t(sent)); ++sent; return full?0:1;
     }
 } bus;
@@ -133,4 +141,34 @@ int main(){
     step(1820,3,239,0,false); assert(!v._ready);
     for(unsigned i=1;i<=300;i++) step(1820+i*20);
     assert(bus.sent>300 && bus.polls==bus.sent+1);
+    // 生产路径和测试路径都要求先收到两个状态帧。
+    const BenchSpeed::Limits fake_limits{150,200,5,20,40};
+    auto jog=[&](int rpm,int expected,bool permit=true,int mask=3,int fault=0) {
+        tick+=50;
+        const uint8_t one[8]={61,1,0,125,0,125,0,125};
+        const uint8_t two[8]={0,0,0,uint8_t(fault),0,0,0,0};
+        if(mask&1) bus.rx.emplace_back(0x9801D0EFU,one,8);
+        if(mask&2) bus.rx.emplace_back(0x9802D0EFU,two,8);
+        v._can.update();
+        v._can._jog.input(rpm,tick);
+        bus.expected_rpm=expected;
+        return v._can.service_jog(fake_limits,permit);
+    };
+    auto zero_hold=[&](){for(int i=0;i<12;i++) assert(jog(0,0));};
+    zero_hold();
+#if defined(GVCP_FAKE_CAN_TEST) && !defined(CONFIG_HAL_BOARD)
+    assert(jog(100,100)); assert(jog(-100,0)); assert(jog(-100,0));
+    zero_hold(); assert(jog(-100,-100)); assert(jog(-100,0,false));
+    zero_hold(); assert(jog(100,100)); assert(jog(100,0,true,3,1));
+    zero_hold(); assert(jog(100,100));
+    for(int i=0;i<4;i++) assert(jog(100,100,true,1));
+    assert(jog(100,0,true,1)); assert(jog(100,0));
+    zero_hold(); bus.fail_once=true;
+    const unsigned before=bus.sent;
+    assert(!jog(100,100)); assert(bus.sent==before+2);
+    assert(jog(100,0));
+#else
+    // 即使错误地传入许可，飞控构建也不能发出非零指令。
+    assert(!jog(100,0));
+#endif
 }

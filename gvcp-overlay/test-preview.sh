@@ -10,3 +10,9 @@ for file in AP_HAL/AP_HAL AP_Param/AP_Param AP_Math/AP_Math GCS_MAVLink/GCS AP_C
 done
 g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. tests/preview.cpp -o "$tmp/check"
 "$tmp/check"
+g++ -std=c++14 -Wall -Wextra -Werror -I. tests/speed.cpp -o "$tmp/speed"
+"$tmp/speed"
+for flags in "-DGVCP_FAKE_CAN_TEST" "-DGVCP_FAKE_CAN_TEST -DCONFIG_HAL_BOARD=1"; do
+    g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. $flags tests/preview.cpp -o "$tmp/transport"
+    "$tmp/transport"
+done
