@@ -1,5 +1,29 @@
 #include "AP_Arming.h"
 #include "Rover.h"
+#include <SRV_Channel/SRV_Channel.h>
+
+bool AP_Arming_Rover::mx_can_armable(uint8_t index) const
+{
+    return rover.g2.gvcp.owns_driver(index) && rover.g2.gvcp.can_arm();
+}
+
+// Run outside the 100 Hz drive task. Never re-arm automatically after disarm.
+void AP_Arming_Rover::gvcp_startup()
+{
+    if (_gvcp_start_pending && !armed && rover.g2.gvcp.pedal_iq() &&
+        rover.control_mode == &rover.mode_manual && rover.g2.gvcp.can_arm() &&
+        AP_Notify::flags.pre_arm_check) {
+        if (arm(Method::GVCP_LOCAL, true)) {
+            _gvcp_start_pending = false;
+        }
+    }
+}
+
+bool AP_Arming_Rover::gvcp_output_enabled() const
+{
+    return armed && arming_required() != Required::NO && is_armed_and_safety_off() &&
+           !SRV_Channels::get_emergency_stop() && rover.failsafe.bits == 0;
+}
 
 // perform pre_arm_rc_checks checks
 bool AP_Arming_Rover::rc_calibration_checks(const bool display_failure)
@@ -71,8 +95,10 @@ bool AP_Arming_Rover::gps_checks(bool display_failure)
 
 bool AP_Arming_Rover::pre_arm_checks(bool report)
 {
-    if (rover.g2.gvcp.enabled()) {
-        check_failed(report, "GVCP bench: drive locked");
+    if (!armed && rover.g2.gvcp.enabled() &&
+        (rover.control_mode != &rover.mode_manual || !rover.g2.gvcp.can_arm() ||
+         rover.failsafe.bits != 0 || SRV_Channels::get_emergency_stop())) {
+        check_failed(report, "GVCP: check mode, gear, pedal, limits, K2");
         return false;
     }
 
@@ -121,7 +147,10 @@ void AP_Arming_Rover::update_soft_armed()
  */
 bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
 {
-    if (rover.g2.gvcp.enabled()) {
+    if (rover.g2.gvcp.enabled() &&
+        (!rover.g2.gvcp.pedal_iq() || !do_arming_checks || checks_to_perform == 0 ||
+         arming_required() == Required::NO ||
+         (method != Method::GVCP_LOCAL && method != Method::MAVLINK))) {
         return false;
     }
     if (!AP_Arming::arm(method, do_arming_checks)) {
@@ -150,6 +179,10 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
  */
 bool AP_Arming_Rover::disarm(const AP_Arming::Method method, bool do_disarm_checks)
 {
+    if (rover.g2.gvcp.pedal_iq()) {
+        _gvcp_start_pending = false;
+        rover.g2.gvcp.stop();
+    }
     if (!AP_Arming::disarm(method, do_disarm_checks)) {
         return false;
     }
