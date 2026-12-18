@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/p1-k2-readback]
+    branches: [feature/p1-mp-button-preview]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -28,6 +28,7 @@ jobs:
       - name: Apply and test node 239 STOP-only preview
         run: |
           bash gvcp-overlay/test-preview.sh
+          python3 gvcp-overlay/apply-button.py p1
           cp gvcp-overlay/Rover/GVCP.{cpp,h} p1/Rover/
           cp gvcp-overlay/AP_MX_CAN/AP_MX_CAN.{cpp,h} gvcp-overlay/AP_MX_CAN/BenchSpeed.h p1/libraries/AP_MX_CAN/
         shell: bash
@@ -61,6 +62,6 @@ jobs:
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: GVCP-P1-Rover-4.5.7-EF-readback-STOP-only
+          name: GVCP-P1-Rover-4.5.7-EF-button-preview-STOP-only
           path: p1/firmware/
           if-no-files-found: error

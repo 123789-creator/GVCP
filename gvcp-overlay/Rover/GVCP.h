@@ -11,6 +11,7 @@ public:
     void init();
     void update(bool manual_mode);
     void stop();
+    bool button_preview(float motor, float type, float percent, float seconds);
 
     bool enabled() const { return _enabled; }
 
@@ -30,6 +31,10 @@ private:
     AP_Float _iq_max;
     AP_Int16 _rpm_max;
 
+    uint32_t _button_ms = 0;
+    uint32_t _duration_ms = 0;
+    uint32_t _presses = 0;
+    float _preview_rpm = 0;
     bool _enabled = false;
     bool _inputs_ready = false;
     bool _throttle_valid = false;

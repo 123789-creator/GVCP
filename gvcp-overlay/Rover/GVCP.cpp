@@ -122,6 +122,34 @@ void GVCP::stop()
     _zero_timing = false;
 }
 
+// Mission Planner Motor Test, first throttle motor only. Never persist or replay.
+bool GVCP::button_preview(float motor, float type, float percent, float seconds)
+{
+    const bool busy = _duration_ms != 0;
+    _duration_ms = 0;
+    _preview_rpm = 0;
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (!_enabled || busy || !_stop_queued || !_can.stopped() || !_can.config_ok() ||
+        !isfinite(motor) || !isfinite(type) || !is_zero(motor-1.0f) || !is_zero(type) ||
+        !(percent > 0 && percent <= 100 && seconds >= 0.2f && seconds <= 1.0f) ||
+        _rpm_max < 100 || _rpm_max > 5000) {
+        return false;
+    }
+    const float request = _rpm_max.get() * percent * 0.01f;
+    if (request < 100 || request > _can.speed_limit()) {
+        return false;
+    }
+    _button_ms = AP_HAL::millis();
+    _duration_ms = uint32_t(seconds*1000.0f);
+    _preview_rpm = request;
+    ++_presses;
+    return true;
+#else
+    (void)busy;
+    return false;
+#endif
+}
+
 void GVCP::update(bool manual_mode)
 {
     if (!_enabled) {
@@ -166,6 +194,12 @@ void GVCP::update(bool manual_mode)
 #else
     stop();
 #endif
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (!_stop_queued || !_can.stopped() || !_can.config_ok() || now-_button_ms >= _duration_ms) {
+        _preview_rpm = 0;
+        _duration_ms = 0;
+    }
+#endif
     report(now);
 }
 
@@ -186,6 +220,8 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_TX_Q", _stop_queued ? 1.0f : 0.0f);
     gcs().send_named_float("GV_READY", _ready ? 1.0f : 0.0f);
     gcs().send_named_float("GV_CAN_OK", _can.healthy() ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_BTN_N", float(_presses));
+    gcs().send_named_float("GV_BTN_SIM", _preview_rpm);
     gcs().send_named_float("GV_CFG_OK", _can.config_ok() ? 1.0f : 0.0f);
     gcs().send_named_float("GV_K2_A", _can.command_limit());
     gcs().send_named_float("GV_K2_RPM", _can.speed_limit());

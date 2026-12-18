@@ -169,7 +169,24 @@ int main(){
     step(tick+3100); page(0xc9,-1);
     assert(v._can.config_ok() && v._can.speed_limit()==1234 && v._can.command_limit()==7.5f);
     step(tick+220); assert(gcs().values.at("GV_CFG_OK")==1);
-    step(tick+220,0); assert(v._can.command_limit()==-1);
+    struct Packet {float param1,param2,param3,param4;};
+    struct Vehicle {struct G2 {GVCP &gvcp;} g2;} rover{{v}};
+    constexpr int MAV_RESULT_DENIED=2;
+    auto button=[&](Packet packet) {
+        #include "../Rover/button.inc"
+        return -1;
+    };
+    assert(button({2,0,10,1})==2 && !v._duration_ms);
+    assert(button({1,1,10,1})==2 && !v._duration_ms);
+    assert(button({1,0,NAN,1})==2 && !v._duration_ms);
+    assert(button({1,0,10,1})==2);
+    step(tick+220);
+    assert(gcs().values.at("GV_BTN_SIM")==100 && gcs().values.at("GV_BTN_N")==1);
+    step(tick+780); assert(!v._duration_ms && v._preview_rpm==0);
+    button({1,0,10,1}); button({1,0,0,0}); assert(!v._duration_ms);
+    button({1,0,10,1}); assert(v._duration_ms);
+    step(tick+220,0); assert(v._can.command_limit()==-1 && !v._duration_ms);
+    button({1,0,10,1}); assert(!v._duration_ms);
     // 生产路径和测试路径都要求先收到两个状态帧。
     const BenchSpeed::Limits fake_limits{150,200,5,20,40};
     auto jog=[&](int rpm,int expected,bool permit=true,int mask=3,int fault=0) {
