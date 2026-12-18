@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/p1-ef-jog-sim]
+    branches: [feature/p1-k2-readback]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -61,6 +61,6 @@ jobs:
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: GVCP-P1-Rover-4.5.7-EF-STOP-only
+          name: GVCP-P1-Rover-4.5.7-EF-readback-STOP-only
           path: p1/firmware/
           if-no-files-found: error

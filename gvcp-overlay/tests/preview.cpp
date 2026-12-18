@@ -62,6 +62,7 @@ struct CANIface {
     bool off=false,full=false;
     int expected_rpm=0;
     bool fail_once=false;
+    unsigned queries=0;
     unsigned sent=0, polls=0;
     bool is_initialized(){return true;}
     bool is_busoff(){return off;}
@@ -73,6 +74,12 @@ struct CANIface {
         f=rx.front(); rx.pop_front(); t=micros64(); return 1;
     }
     int send(const CANFrame &f,uint64_t,CanIOFlags){
+        if (f.id==0x800008EFU) {
+            const uint8_t expected[4]={0xd0,0,93,0};
+            assert(f.dlc==4 && !memcmp(f.data,expected,4));
+            ++queries;
+            return full?0:1;
+        }
         assert(f.id==0x8C01EFD0U && f.dlc==8);
         assert(f.data[0]==0 && f.data[1]==125 && !f.data[5] && !f.data[6]);
         assert(int(f.data[2])+256*int(f.data[3])-32000==expected_rpm);
@@ -141,6 +148,28 @@ int main(){
     step(1820,3,239,0,false); assert(!v._ready);
     for(unsigned i=1;i<=300;i++) step(1820+i*20);
     assert(bus.sent>300 && bus.polls==bus.sent+1);
+    assert(bus.queries>0);
+    auto page=[&](uint8_t crc,int skip){
+        uint8_t buf[198]={93,0,0xc1,0xe7,0xbc,0x88};
+        const uint8_t limits[]={0x44,0x9a,0x40,0,0x40,0xf0,0,0};
+        memcpy(buf+62,limits,8);
+        for (int i=0;i<198;i+=7) {
+            if(i==skip) continue;
+            uint8_t d[8]={uint8_t(i)};
+            int n=std::min(7,198-i);
+            memcpy(d+1,buf+i,n);
+            bus.rx.emplace_back(0x800005D0U,d,n+1);
+        }
+        const uint8_t final[]={239,1,0,198,0x8c,crc};
+        bus.rx.emplace_back(0x800007D0U,final,6);
+        step(tick+20);
+    };
+    step(tick+3100); page(0xc8,-1); assert(!v._can.config_ok());
+    step(tick+3100); page(0xc9,14); assert(!v._can.config_ok());
+    step(tick+3100); page(0xc9,-1);
+    assert(v._can.config_ok() && v._can.speed_limit()==1234 && v._can.command_limit()==7.5f);
+    step(tick+220); assert(gcs().values.at("GV_CFG_OK")==1);
+    step(tick+220,0); assert(v._can.command_limit()==-1);
     // 生产路径和测试路径都要求先收到两个状态帧。
     const BenchSpeed::Limits fake_limits{150,200,5,20,40};
     auto jog=[&](int rpm,int expected,bool permit=true,int mask=3,int fault=0) {

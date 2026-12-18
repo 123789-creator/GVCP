@@ -1,4 +1,5 @@
 #include "AP_MX_CAN.h"
+#include <string.h>
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
 #include <AP_Math/AP_Math.h>
@@ -55,10 +56,17 @@ void AP_MX_CAN::update()
 void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_ms)
 {
     if (!frame.isExtended() || frame.isRemoteTransmissionRequest() ||
-        frame.isErrorFrame() || frame.isCanFDFrame() || frame.dlc != 8) {
+        frame.isErrorFrame() || frame.isCanFDFrame() || frame.dlc > 8) {
         return;
     }
     const uint32_t id = frame.id & AP_HAL::CANFrame::MaskExtID;
+    if (id == 0x5D0U || id == 0x7D0U) {
+        read_fragment(id, frame.data, frame.dlc, timestamp_ms);
+        return;
+    }
+    if (frame.dlc != 8) {
+        return;
+    }
     const uint8_t node = id & 0xFF;
     if (node != first_node) {
         return;
@@ -147,5 +155,73 @@ bool AP_MX_CAN::send_command(int16_t rpm)
     const AP_HAL::CANFrame frame(id | AP_HAL::CANFrame::FlagEFF, data, sizeof(data));
     return _can_iface->send(frame, AP_HAL::micros64() + 2000,
                             AP_HAL::CANIface::AbortOnError) == 1;
+}
+#endif
+
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+// V171 COMM_GET_CUSTOM_CONFIG, page 0. No writes or default-page requests.
+void AP_MX_CAN::poll_config()
+{
+    const uint32_t now = AP_HAL::millis();
+    if (!stopped()) {
+        _pending = _valid_config = false;
+        return;
+    }
+    if (now - _read_ms < (_valid_config ? 10000U : 3000U)) {
+        return;
+    }
+    _read_ms = now;
+    _used = 0;
+    _valid_config = false;
+    const uint8_t get[] = {0xD0, 0, 93, 0};
+    const AP_HAL::CANFrame query(AP_HAL::CANFrame::FlagEFF | 0x8EFU, get, sizeof(get));
+    _pending = _can_iface->send(query, AP_HAL::micros64()+2000U,
+                                AP_HAL::CANIface::AbortOnError) == 1;
+}
+
+static float k2_float(const uint8_t *d)
+{
+    const uint32_t bits = uint32_t(d[0])<<24 | uint32_t(d[1])<<16 | uint32_t(d[2])<<8 | d[3];
+    float result;
+    memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+void AP_MX_CAN::read_fragment(uint32_t id, const uint8_t *d, uint8_t n, uint32_t stamp)
+{
+    if (!_pending || stamp - _read_ms > 500U) {
+        return;
+    }
+    if (id == 0x5D0U) {
+        if (n < 2 || d[0] != _used || _used+n-1U > sizeof(_page)) {
+            _pending = false;
+            return;
+        }
+        memcpy(_page+_used, d+1, n-1U);
+        _used += n-1U;
+        return;
+    }
+    _pending = false;
+    const uint8_t header[] = {93,0,0xC1,0xE7,0xBC,0x88};
+    if (n != 6 || d[0] != first_node || d[1] != 1 || d[2] != 0 ||
+        d[3] != sizeof(_page) || _used != sizeof(_page) ||
+        memcmp(_page,header,sizeof(header)) != 0) {
+        return;
+    }
+    uint16_t crc = 0;
+    for (uint8_t b : _page) {
+        crc ^= uint16_t(b)<<8;
+        for (unsigned j=0; j<8; ++j) {
+            crc = uint16_t((crc<<1) ^ ((crc & 0x8000U) ? 0x1021U : 0U));
+        }
+    }
+    if (crc != (uint16_t(d[4])<<8 | d[5])) {
+        return;
+    }
+    // Page prefix 6 bytes, then max_speed_rpm and command_current_max_a at indices 14,15.
+    _limit_rpm = k2_float(_page+62);
+    _limit_a = k2_float(_page+66);
+    _valid_config = isfinite(_limit_rpm) && isfinite(_limit_a) &&
+                    _limit_rpm > 0 && _limit_a > 0;
 }
 #endif

@@ -158,7 +158,9 @@ void GVCP::update(bool manual_mode)
     }
     // Bench lock is unconditional, including force-arm and nonzero preview targets.
     _stop_queued = _can.send_stop();
-    if (!_stop_queued) {
+    if (_stop_queued) {
+        _can.poll_config();
+    } else {
         stop();
     }
 #else
@@ -184,6 +186,9 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_TX_Q", _stop_queued ? 1.0f : 0.0f);
     gcs().send_named_float("GV_READY", _ready ? 1.0f : 0.0f);
     gcs().send_named_float("GV_CAN_OK", _can.healthy() ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_CFG_OK", _can.config_ok() ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_K2_A", _can.command_limit());
+    gcs().send_named_float("GV_K2_RPM", _can.speed_limit());
     gcs().send_named_float("GV_F_RPM", _can.motor(0).rpm);
     gcs().send_named_float("GV_F_IQ", _can.motor(0).current);
     gcs().send_named_float("GV_F_V", _can.motor(0).voltage);

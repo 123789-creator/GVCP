@@ -13,6 +13,10 @@ public:
 
     void update();
     bool send_stop();
+    void poll_config();
+    bool config_ok() const { return _valid_config && online() && AP_HAL::millis()-_read_ms < 15000U; }
+    float command_limit() const { return config_ok() ? _limit_a : -1.0f; }
+    float speed_limit() const { return config_ok() ? _limit_rpm : -1.0f; }
     bool online() const;
     bool healthy() const;
     bool stopped() const;
@@ -40,6 +44,15 @@ private:
     bool send_command(int16_t rpm);
     bool service_jog(const BenchSpeed::Limits &limits, bool permit);
 
+    // 仅用于显示，不能作为运行许可。
+    uint8_t _page[198] {};
+    uint16_t _used = 0;
+    uint32_t _read_ms = 0;
+    bool _pending = false;
+    bool _valid_config = false;
+    float _limit_a = 0;
+    float _limit_rpm = 0;
+    void read_fragment(uint32_t id, const uint8_t *d, uint8_t n, uint32_t stamp);
     void handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_ms);
 };
 #endif
