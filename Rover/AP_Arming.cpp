@@ -95,16 +95,31 @@ bool AP_Arming_Rover::gps_checks(bool display_failure)
 
 bool AP_Arming_Rover::pre_arm_checks(bool report)
 {
-    if (!armed && rover.g2.gvcp.enabled() &&
-        (rover.control_mode != &rover.mode_manual || !rover.g2.gvcp.can_arm() ||
-         rover.failsafe.bits != 0 || SRV_Channels::get_emergency_stop())) {
-        check_failed(report, "GVCP: check mode, gear, pedal, limits, K2");
-        return false;
+    if (armed) {
+        return true;
     }
 
-    if (armed) {
-        // if we are already armed then skip the checks
-        return true;
+    if (rover.g2.gvcp.enabled()) {
+        const char *reason = nullptr;
+        if (SRV_Channels::get_emergency_stop()) {
+            reason = "emergency stop active";
+        } else if (rover.failsafe.bits != 0) {
+            reason = "Rover failsafe active";
+        } else if (rover.control_mode != &rover.mode_manual) {
+            reason = "select Manual";
+        } else if (checks_to_perform == 0 || arming_required() == Required::NO) {
+            reason = "Rover arming checks disabled";
+        } else {
+            reason = rover.g2.gvcp.prearm_error();
+        }
+        if (reason != nullptr) {
+            check_failed(report, "GVCP: %s", reason);
+            return false;
+        }
+
+        // In Manual, GVCP owns both CAN axles. The legacy PWM drive stays disarmed.
+        // Keep the platform and mode checks, without the sailboat or waypoint setup.
+        return AP_Arming::pre_arm_checks(report) && mode_checks(report) && oa_check(report);
     }
 
     //are arming checks disabled?

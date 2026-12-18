@@ -18,11 +18,13 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 
     // @Param: THR_MIN
     // @DisplayName: Released pedal voltage
+    // @Description: Measured input voltage with the pedal fully released.
     // @Units: V
     AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.0f),
 
     // @Param: THR_MAX
     // @DisplayName: Fully pressed pedal voltage
+    // @Description: Measured input voltage at full travel, at least 0.5 V above the released reading.
     // @Units: V
     AP_GROUPINFO("THR_MAX", 3, GVCP, _thr_max, 0.0f),
 
@@ -173,14 +175,56 @@ bool GVCP::owns_driver(uint8_t index) const
 #endif
 }
 
-bool GVCP::can_arm() const
+// One source of truth for the local start request and the GCS explanation.
+const char *GVCP::prearm_error() const
 {
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-    return _pedal_iq && _gear != Gear::Invalid && iq_limits_valid() &&
-           _throttle_valid && is_zero(_throttle) &&
-           AP_HAL::millis() - _last_iq_ms <= 50 && _stop_queued && _zero_confirmed && _can.pair_stopped();
+    if (!_pedal_iq || _enable != 2) {
+        return "STOP preview: check ENABLE and reboot";
+    }
+    if (!_inputs_ready) {
+        return "pedal or gear pin unavailable";
+    }
+    if (!calibrated()) {
+        return "calibrate THR_MIN and THR_MAX";
+    }
+    if (!iq_limits_valid()) {
+        return (_rpm_max < 100 || _rpm_max > 5000) ? "invalid RPM_MAX" : "invalid IQ_MAX";
+    }
+    if (AP_HAL::millis() - _last_iq_ms > 50) {
+        return "pedal task stale";
+    }
+    if (_gear == Gear::Invalid) {
+        return "F/R conflict or unstable";
+    }
+    if (!_throttle_valid) {
+        return "pedal voltage out of range";
+    }
+    if (!is_zero(_throttle)) {
+        return "release pedal";
+    }
+    if (!_can.seen_nodes()) {
+        return "no K2 feedback";
+    }
+    if (!_can.pair_healthy()) {
+        if (_can.motor(0).faults) {
+            return "K2 239 fault";
+        }
+        if (_can.motor(1).faults) {
+            return "K2 240 fault";
+        }
+        return ((_can.seen_nodes() & 1U) && !_can.online(0)) ?
+               "K2 239 feedback missing" : "K2 240 feedback missing";
+    }
+    if (!_stop_queued) {
+        return "CAN STOP not queued";
+    }
+    if (!_can.pair_stopped()) {
+        return "axle still moving";
+    }
+    return _zero_confirmed ? nullptr : "hold pedal at zero for 300 ms";
 #else
-    return false;
+    return "CAN unavailable";
 #endif
 }
 

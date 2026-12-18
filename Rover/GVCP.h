@@ -12,7 +12,8 @@ public:
     void init();
     void update(bool manual_mode, bool output_enabled = false);
     bool pedal_iq() const { return _pedal_iq; }
-    bool can_arm() const;
+    const char *prearm_error() const;
+    bool can_arm() const { return prearm_error() == nullptr; }
     bool owns_driver(uint8_t index) const;
     void stop();
     bool button_preview(float motor, float type, float percent, float seconds);
