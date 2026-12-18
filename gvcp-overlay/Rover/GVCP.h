@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AP_HAL/AP_HAL.h>
+#include "BenchPermit.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
 
@@ -13,6 +14,8 @@ public:
     void stop();
     bool button_preview(float motor, float type, float percent, float seconds);
 
+    uint16_t blocks() const;
+    const char *block_reason() const { return BenchPermit::reason(blocks()); }
     bool enabled() const { return _enabled; }
 
     static const AP_Param::GroupInfo var_info[];

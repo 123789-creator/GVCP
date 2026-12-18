@@ -16,3 +16,5 @@ for flags in "-DGVCP_FAKE_CAN_TEST" "-DGVCP_FAKE_CAN_TEST -DCONFIG_HAL_BOARD=1";
     g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. $flags tests/preview.cpp -o "$tmp/transport"
     "$tmp/transport"
 done
+g++ -std=c++14 -Wall -Wextra -Werror -I. tests/permit.cpp -o "$tmp/permit"
+"$tmp/permit"

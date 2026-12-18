@@ -169,6 +169,8 @@ int main(){
     step(tick+3100); page(0xc9,-1);
     assert(v._can.config_ok() && v._can.speed_limit()==1234 && v._can.command_limit()==7.5f);
     step(tick+220); assert(gcs().values.at("GV_CFG_OK")==1);
+    assert(gcs().values.at("GV_BLOCK")==1120);
+    GVCP restarted; assert(restarted.blocks() & BenchPermit::Link);
     struct Packet {float param1,param2,param3,param4;};
     struct Vehicle {struct G2 {GVCP &gvcp;} g2;} rover{{v}};
     constexpr int MAV_RESULT_DENIED=2;

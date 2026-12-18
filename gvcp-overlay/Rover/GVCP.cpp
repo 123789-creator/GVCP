@@ -203,12 +203,27 @@ void GVCP::update(bool manual_mode)
     report(now);
 }
 
+uint16_t GVCP::blocks() const
+{
+    // P1 has no verified E-stop input or signed-off bench envelope.
+    // Never infer either from K2 telemetry, the pedal scale or a software switch.
+    const BenchPermit::Hardware hardware {};
+    BenchPermit::Sample sample {};
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    const auto &m = _can.motor(0);
+    sample = {_can.online(), m.faults != 0, _can.config_ok(), _stop_queued,
+              m.rpm, m.current, m.voltage, _can.command_limit(), _can.speed_limit()};
+#endif
+    return BenchPermit::evaluate(hardware, sample);
+}
+
 void GVCP::report(uint32_t now)
 {
     if (now - _last_report_ms < 200) {
         return;
     }
     _last_report_ms = now;
+    gcs().send_named_float("GV_BLOCK", float(blocks()));
     gcs().send_named_float("GV_VOLT", _voltage);
     gcs().send_named_float("GV_THR", _throttle * 100);
     gcs().send_named_float("GV_GEAR", float(uint8_t(_gear)));
