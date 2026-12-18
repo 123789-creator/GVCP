@@ -35,6 +35,13 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 
     // Index 5 reserved for the former IQ_SLEW parameter.
 
+    // @Param: RPM_MAX
+    // @DisplayName: Full pedal preview RPM
+    // @Description: Display scale only. Never sent to the controller. Zero disables RPM preview.
+    // @Units: RPM
+    // @Range: 0 5000
+    AP_GROUPINFO("RPM_MAX", 6, GVCP, _rpm_max, 1000),
+
     AP_GROUPEND
 };
 
@@ -66,7 +73,7 @@ void GVCP::init()
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: check CAN configuration");
     }
 #endif
-    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP bench: STOP only");
+    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
 }
 
 bool GVCP::calibrated() const
@@ -109,6 +116,7 @@ void GVCP::read_inputs(uint32_t now)
 
 void GVCP::stop()
 {
+    _target_rpm = 0;
     _target_current = 0;
     _ready = false;
     _zero_timing = false;
@@ -125,7 +133,8 @@ void GVCP::update(bool manual_mode)
     _can.update();
     const bool direction_valid = _gear == Gear::Forward || _gear == Gear::Reverse;
     if (!manual_mode || !_throttle_valid || !direction_valid || !_can.healthy() ||
-        !isfinite(_iq_max.get()) || _iq_max <= 0 || _iq_max > 400) {
+        !isfinite(_iq_max.get()) || _iq_max <= 0 || _iq_max > 400 ||
+        _rpm_max < 0 || _rpm_max > 5000) {
         stop();
     } else {
         // Preview requires a fresh released pedal and stopped motors after a fault or shift.
@@ -141,12 +150,15 @@ void GVCP::update(bool manual_mode)
             }
         }
         if (_ready) {
-            const float magnitude = _iq_max * _throttle;
-            _target_current = _gear == Gear::Forward ? magnitude : -magnitude;
+            // 仅用于 Mission Planner 显示，正挡为正，倒挡为负。
+            const float pedal = _gear == Gear::Forward ? _throttle : -_throttle;
+            _target_current = _iq_max * pedal;
+            _target_rpm = _rpm_max.get() * pedal;
         }
     }
     // Bench lock is unconditional, including force-arm and nonzero preview targets.
-    if (!_can.send_stop()) {
+    _stop_queued = _can.send_stop();
+    if (!_stop_queued) {
         stop();
     }
 #else
@@ -167,14 +179,14 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_VALID", _throttle_valid ? 1.0f : 0.0f);
     gcs().send_named_float("GV_IQ_REQ", _target_current);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    gcs().send_named_float("GV_RPM_REQ", _target_rpm);
+    gcs().send_named_float("GV_ONLINE", _can.online() ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_TX_Q", _stop_queued ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_READY", _ready ? 1.0f : 0.0f);
     gcs().send_named_float("GV_CAN_OK", _can.healthy() ? 1.0f : 0.0f);
     gcs().send_named_float("GV_F_RPM", _can.motor(0).rpm);
-    gcs().send_named_float("GV_R_RPM", _can.motor(1).rpm);
     gcs().send_named_float("GV_F_IQ", _can.motor(0).current);
-    gcs().send_named_float("GV_R_IQ", _can.motor(1).current);
     gcs().send_named_float("GV_F_V", _can.motor(0).voltage);
-    gcs().send_named_float("GV_R_V", _can.motor(1).voltage);
     gcs().send_named_float("GV_F_FAULT", float(_can.motor(0).faults));
-    gcs().send_named_float("GV_R_FAULT", float(_can.motor(1).faults));
 #endif
 }

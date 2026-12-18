@@ -28,6 +28,7 @@ private:
     AP_Float _thr_min;
     AP_Float _thr_max;
     AP_Float _iq_max;
+    AP_Int16 _rpm_max;
 
     bool _enabled = false;
     bool _inputs_ready = false;
@@ -42,8 +43,10 @@ private:
     uint32_t _last_report_ms = 0;
     float _voltage = 0;
     float _throttle = 0;
+    float _target_rpm = 0;
     float _target_current = 0;
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    bool _stop_queued = false;
     AP_MX_CAN _can;
 #endif
 

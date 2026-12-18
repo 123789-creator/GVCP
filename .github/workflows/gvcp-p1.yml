@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/proportional-throttle]
+    branches: [feature/p1-ef-rpm-preview]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -25,8 +25,12 @@ jobs:
           path: p1
           persist-credentials: false
           submodules: recursive
-      - name: Apply proportional pedal preview
-        run: cp gvcp-overlay/Rover/GVCP.cpp gvcp-overlay/Rover/GVCP.h p1/Rover/
+      - name: Apply and test node 239 STOP-only preview
+        run: |
+          bash gvcp-overlay/test-preview.sh
+          cp gvcp-overlay/Rover/GVCP.{cpp,h} p1/Rover/
+          cp gvcp-overlay/AP_MX_CAN/AP_MX_CAN.{cpp,h} p1/libraries/AP_MX_CAN/
+        shell: bash
       - name: Install AP2311 board definitions
         run: |
           cp gvcp-overlay/hwdef.dat gvcp-overlay/hwdef-bl.dat p1/libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/
@@ -57,6 +61,6 @@ jobs:
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: GVCP-P1-Rover-4.5.7-AP2311-SWD-bench
+          name: GVCP-P1-Rover-4.5.7-EF-STOP-only
           path: p1/firmware/
           if-no-files-found: error
