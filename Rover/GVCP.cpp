@@ -38,8 +38,8 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // Index 5 reserved for the former IQ_SLEW parameter.
 
     // @Param: RPM_MAX
-    // @DisplayName: Preview scale or axle speed cutoff
-    // @Description: Mode 1 display scale. Mode 2 cancels drive at this speed. Zero disables drive.
+    // @DisplayName: Preview RPM scale
+    // @Description: Mode 1 preview only. Mode 2 ignores this parameter, including zero.
     // @Units: RPM
     // @Range: 0 5000
     AP_GROUPINFO("RPM_MAX", 6, GVCP, _rpm_max, 1000),
@@ -160,8 +160,7 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 
 bool GVCP::iq_limits_valid() const
 {
-    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400 &&
-           _rpm_max >= 100 && _rpm_max <= 5000;
+    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400;
 }
 
 bool GVCP::owns_driver(uint8_t index) const
@@ -189,7 +188,7 @@ const char *GVCP::prearm_error() const
         return "calibrate THR_MIN and THR_MAX";
     }
     if (!iq_limits_valid()) {
-        return (_rpm_max < 100 || _rpm_max > 5000) ? "invalid RPM_MAX" : "invalid IQ_MAX";
+        return "invalid IQ_MAX";
     }
     if (AP_HAL::millis() - _last_iq_ms > 50) {
         return "pedal task stale";
@@ -240,12 +239,10 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     }
     const float front = _can.motor(0).rpm;
     const float rear = _can.motor(1).rpm;
-    const int16_t limit = _rpm_max.get();
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
     const int8_t direction = _gear == Gear::Reverse ? -1 : 1;
     if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid ||
         _gear == Gear::Invalid || !_can.pair_healthy() ||
-        fabsf(front) >= limit || fabsf(rear) >= limit ||
         (in_gear && (front * direction < -10 || rear * direction < -10))) {
         stop();
     } else if (!_ready || !output_enabled) {
