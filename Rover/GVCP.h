@@ -47,6 +47,8 @@ private:
     uint32_t _last_iq_ms = 0;
     uint8_t _seen_nodes = 0;
     bool _zero_confirmed = false;
+    bool boot_idle() const;
+    bool _prearm_phase = false;
     bool iq_limits_valid() const;
     void update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled);
     bool _inputs_ready = false;

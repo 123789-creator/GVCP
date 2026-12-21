@@ -8,6 +8,8 @@
 
 extern const AP_HAL::HAL &hal;
 
+static constexpr float startup_idle_limit_v = 0.8f;
+
 const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Param: ENABLE
     // @DisplayName: Enable local manual vehicle control
@@ -18,9 +20,9 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 
     // @Param: THR_MIN
     // @DisplayName: Released pedal voltage
-    // @Description: Measured input voltage with the pedal fully released.
+    // @Description: Local Iq requires 0.8 V. Pre-arm voltage must be strictly below it.
     // @Units: V
-    AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.0f),
+    AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.8f),
 
     // @Param: THR_MAX
     // @DisplayName: Fully pressed pedal voltage
@@ -77,7 +79,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP 239+240: local auto-arm, F/N/R Iq");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: ARM LT 0.8V, Iq, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -85,8 +87,16 @@ void GVCP::init()
 
 bool GVCP::calibrated() const
 {
+    if (_pedal_iq && !is_zero(_thr_min.get()-startup_idle_limit_v)) { return false; }
     // Require guard bands for pedal short-to-ground/supply detection.
     return _thr_min >= 0.2f && _thr_max <= 4.8f && _thr_max - _thr_min >= 0.5f;
+}
+
+// Only used for pre-arm. A low reading cannot authorize motor current.
+bool GVCP::boot_idle() const
+{
+    return _inputs_ready && _throttle_source != nullptr && calibrated() &&
+           isfinite(_voltage) && _voltage >= 0.0f && _voltage < startup_idle_limit_v;
 }
 
 void GVCP::read_inputs(uint32_t now)
@@ -185,7 +195,7 @@ const char *GVCP::prearm_error() const
         return "pedal or gear pin unavailable";
     }
     if (!calibrated()) {
-        return "calibrate THR_MIN and THR_MAX";
+        return "set THR_MIN 0.8, check THR_MAX";
     }
     if (!iq_limits_valid()) {
         return "invalid IQ_MAX";
@@ -196,11 +206,8 @@ const char *GVCP::prearm_error() const
     if (_gear == Gear::Invalid) {
         return "F/R conflict or unstable";
     }
-    if (!_throttle_valid) {
-        return "pedal voltage out of range";
-    }
-    if (!is_zero(_throttle)) {
-        return "release pedal";
+    if (!_prearm_phase || !boot_idle()) {
+        return "need 0 <= pedal < 0.8V";
     }
     if (!_can.seen_nodes()) {
         return "no K2 feedback";
@@ -221,7 +228,7 @@ const char *GVCP::prearm_error() const
     if (!_can.pair_stopped()) {
         return "axle still moving";
     }
-    return _zero_confirmed ? nullptr : "hold pedal at zero for 300 ms";
+    return _zero_confirmed ? nullptr : "hold below 0.8V for 300 ms";
 #else
     return "CAN unavailable";
 #endif
@@ -237,6 +244,27 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         stop();
         _seen_nodes = seen;
     }
+    // Disarmed or output inhibited: always request STOP. Never carry this
+    // timer into the independent, calibrated zero check for drive readiness.
+    if (!output_enabled) {
+        if (!_prearm_phase) { stop(); }
+        _prearm_phase = true;
+        _stop_queued = _can.send_iq_pair(0);
+        if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_stop_queued ||
+            _gear == Gear::Invalid || !boot_idle() || !_can.pair_stopped()) {
+            stop();
+        } else if (!_zero_timing) {
+            _zero_ms = now;
+            _zero_timing = true;
+        } else {
+            _zero_confirmed = now - _zero_ms >= 300U;
+        }
+        return;
+    }
+    if (_prearm_phase) {
+        _prearm_phase = false;
+        stop();
+    }
     const float front = _can.motor(0).rpm;
     const float rear = _can.motor(1).rpm;
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
@@ -245,8 +273,8 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         _gear == Gear::Invalid || !_can.pair_healthy() ||
         (in_gear && (front * direction < -10 || rear * direction < -10))) {
         stop();
-    } else if (!_ready || !output_enabled) {
-        // Confirm rest before the normal Rover arming request and after interruptions.
+    } else if (!_ready) {
+        // Confirm a valid released input after output permission and interruptions.
         // Once driving, lifting and reapplying the pedal while coasting is allowed.
         _ready = false;
         if (!is_zero(_throttle) || !_can.pair_stopped()) {
@@ -359,6 +387,10 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_IQ_MODE", _pedal_iq ? 1.0f : 0.0f);
     if (!_pedal_iq) {
         gcs().send_named_float("GV_BLOCK", float(blocks()));
+    }
+    if (_pedal_iq) {
+        gcs().send_named_float("GV_LT08", boot_idle() ? 1.0f : 0.0f);
+        gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
     }
     gcs().send_named_float("GV_VOLT", _voltage);
     gcs().send_named_float("GV_THR", _throttle * 100);
