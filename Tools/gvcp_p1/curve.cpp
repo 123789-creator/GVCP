@@ -26,26 +26,26 @@ int main() {
     assert(sample(0,0,10,true)==0 && !gate.ready());
     for(int i=0;i<50;i++)assert(sample(0,0,10,true)==0 && !gate.ready());
     puts("PASS rollover, strict 5 percent, interrupted hold, timestep clamp, coasting");
-    // At 100 Hz, 7 A/s. Start timing with the first encodable CAN request.
+    // At 100 Hz, 5 A/s. Start timing with the first encodable CAN request.
     for (int sign : {1, -1}) {
         for (bool late_motion : {false, true}) {
             gate.reset();
             now = UINT32_MAX - 1000;
             auto run = [&](bool motion) {
                 now += 10;
-                return sign * gate.step(now,10,1.0f,sign*200,7,!motion,motion);
+                return sign * gate.step(now,10,1.0f,sign*200,5,!motion,motion);
             };
             for(int i=0;i<31;i++)assert(sample(0,0,10)==0);
             for(int i=0;i<31;i++)assert(run(false)==0);
-            for(int i=1;i<=201;i++)assert(run(false)==i*7/10);
+            for(int i=1;i<=201;i++)assert(run(false)==i*5/10);
             if (!late_motion) {
                 assert(run(false)==0 && gate.phase==P::FAULT_HOLD);
                 continue;
             }
-            assert(run(true)==141);
+            assert(run(true)==101);
             for(int i=0;i<150;i++)assert(run(false)>0);
             assert(run(false)==0 && gate.phase==P::FAULT_HOLD);
         }
     }
-    puts("PASS 7 A/s in both directions, 2s startup and 1.5s stall, clock rollover");
+    puts("PASS 5 A/s in both directions, 2s startup and 1.5s stall, clock rollover");
 }
