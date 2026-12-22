@@ -41,6 +41,7 @@ jobs:
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
           python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: 30/80 LT THR_MIN" in a'
           git rev-parse HEAD > firmware/source-commit.txt
+          printf '%s\n' 'P1 LTMIN 30/80 | bench only | board 2005' 'Mode 2: continuous Iq, no RPM cap. Check saved IQ_MAX with motor power isolated.' '30% pedal requests 80% Iq. Verify independent limits and shutdown before commissioning.' 'Use ardurover.apj for Mission Planner. AP_Bootloader.bin is not an application.' > firmware/README.txt
           cd firmware
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
