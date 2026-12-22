@@ -1,4 +1,5 @@
 #include "GVCP.h"
+#include "Pedal3080.h"
 
 #include <AP_Math/AP_Math.h>
 #include <GCS_MAVLink/GCS.h>
@@ -7,8 +8,6 @@
 #endif
 
 extern const AP_HAL::HAL &hal;
-
-static constexpr float startup_idle_limit_v = 0.8f;
 
 const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Param: ENABLE
@@ -20,7 +19,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 
     // @Param: THR_MIN
     // @DisplayName: Released pedal voltage
-    // @Description: Local Iq requires 0.8 V. Pre-arm voltage must be strictly below it.
+    // @Description: Pre-arm voltage must be strictly below it.
     // @Units: V
     AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.8f),
 
@@ -79,7 +78,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: ARM LT 0.8V, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: 30/80 LT THR_MIN, Iq, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -87,7 +86,6 @@ void GVCP::init()
 
 bool GVCP::calibrated() const
 {
-    if (_pedal_iq && !is_zero(_thr_min.get()-startup_idle_limit_v)) { return false; }
     // Require guard bands for pedal short-to-ground/supply detection.
     return _thr_min >= 0.2f && _thr_max <= 4.8f && _thr_max - _thr_min >= 0.5f;
 }
@@ -96,7 +94,7 @@ bool GVCP::calibrated() const
 bool GVCP::boot_idle() const
 {
     return _inputs_ready && _throttle_source != nullptr && calibrated() &&
-           isfinite(_voltage) && _voltage >= 0.0f && _voltage < startup_idle_limit_v;
+           isfinite(_voltage) && _voltage >= 0.0f && _voltage < _thr_min.get();
 }
 
 void GVCP::read_inputs(uint32_t now)
@@ -195,7 +193,7 @@ const char *GVCP::prearm_error() const
         return "pedal or gear pin unavailable";
     }
     if (!calibrated()) {
-        return "set THR_MIN 0.8, check THR_MAX";
+        return "check THR_MIN and THR_MAX";
     }
     if (!iq_limits_valid()) {
         return "invalid IQ_MAX";
@@ -207,7 +205,7 @@ const char *GVCP::prearm_error() const
         return "F/R conflict or unstable";
     }
     if (!_prearm_phase || !boot_idle()) {
-        return "need 0 <= pedal < 0.8V";
+        return "need 0 <= pedal < THR_MIN";
     }
     if (!_can.seen_nodes()) {
         return "no K2 feedback";
@@ -228,7 +226,7 @@ const char *GVCP::prearm_error() const
     if (!_can.pair_stopped()) {
         return "axle still moving";
     }
-    return _zero_confirmed ? nullptr : "hold below 0.8V for 300 ms";
+    return _zero_confirmed ? nullptr : "hold below THR_MIN for 300 ms";
 #else
     return "CAN unavailable";
 #endif
@@ -239,6 +237,11 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
 {
     const uint32_t elapsed = now - _last_iq_ms;
     _last_iq_ms = now;
+    if (!is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v)) {
+        _last_min_v = _thr_min.get();
+        _last_max_v = _thr_max.get();
+        stop();
+    }
     const uint8_t seen = _can.seen_nodes();
     if (seen != _seen_nodes || (_ready && !output_enabled)) {
         stop();
@@ -290,7 +293,7 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
 
     // Truncate to 0.1 A so the encoded value never exceeds the requested limit.
     const int16_t da = _ready && in_gear ?
-        int16_t(direction * _throttle * _iq_max.get() * 10.0f) : 0;
+        int16_t(direction * Pedal3080::fraction(_throttle) * _iq_max.get() * 10.0f) : 0;
     _target_current = da * 0.1f;
     _stop_queued = false;
     if (da != 0 && _can.send_iq_pair(da)) {
@@ -389,7 +392,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
     if (_pedal_iq) {
-        gcs().send_named_float("GV_LT08", boot_idle() ? 1.0f : 0.0f);
+        gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);
         gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
     }
     gcs().send_named_float("GV_VOLT", _voltage);

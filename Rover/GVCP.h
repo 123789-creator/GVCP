@@ -47,6 +47,8 @@ private:
     uint32_t _last_iq_ms = 0;
     uint8_t _seen_nodes = 0;
     bool _zero_confirmed = false;
+    float _last_min_v = 0;
+    float _last_max_v = 0;
     bool boot_idle() const;
     bool _prearm_phase = false;
     bool iq_limits_valid() const;

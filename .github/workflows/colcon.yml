@@ -2,6 +2,7 @@ name: colcon build/test
 
 on:
   push:
+    branches-ignore: ['bench/p1-ltmin-3080']
     paths-ignore:
       # remove not tests vehicles
       - 'AntennaTracker/**'
