@@ -2,7 +2,7 @@ name: ESP32 Build
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-softstart']
     paths-ignore:
       # remove non copter and plane vehicles
       - 'AntennaTracker/**'

@@ -16,6 +16,7 @@ public:
     bool send_iq_pair(int16_t deciamps);
     uint8_t seen_nodes() const;
     uint8_t online_nodes() const;
+    bool fault_in_batch() const { return _batch_fault; }
     bool pair_healthy() const;
     bool pair_stopped() const;
     void poll_config();
@@ -41,6 +42,7 @@ public:
 
 private:
     AP_HAL::CANIface *_can_iface = nullptr;
+    bool _batch_fault = false;
     Motor _motor[2] {};
     uint8_t _heartbeat = 0;
 

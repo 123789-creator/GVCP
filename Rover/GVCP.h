@@ -2,6 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchPermit.h"
+#include "PedalStart.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
 
@@ -37,6 +38,10 @@ private:
     AP_Float _thr_max;
     AP_Float _iq_max;
     AP_Int16 _rpm_max;
+    AP_Int16 _ss_rate;
+    PedalStart _start;
+    float _prev_iq = 0;
+    int16_t _prev_rate = 0;
 
     uint32_t _button_ms = 0;
     uint32_t _duration_ms = 0;

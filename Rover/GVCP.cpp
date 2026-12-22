@@ -1,5 +1,4 @@
 #include "GVCP.h"
-#include "Pedal3080.h"
 
 #include <AP_Math/AP_Math.h>
 #include <GCS_MAVLink/GCS.h>
@@ -45,6 +44,13 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Range: 0 5000
     AP_GROUPINFO("RPM_MAX", 6, GVCP, _rpm_max, 1000),
 
+    // @Param: SS_RATE
+    // @DisplayName: Mode 2 rising current rate
+    // @Description: Maximum increase in commanded Iq magnitude per second per axle.
+    // @Units: A/s
+    // @Range: 1 100
+    AP_GROUPINFO("SS_RATE", 10, GVCP, _ss_rate, 5),
+
     AP_GROUPEND
 };
 
@@ -78,7 +84,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: 30/80 LT THR_MIN, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: SOFT LTMIN LINEAR, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -131,6 +137,7 @@ void GVCP::read_inputs(uint32_t now)
 
 void GVCP::stop()
 {
+    _start.reset();
     _target_rpm = 0;
     _target_current = 0;
     _ready = false;
@@ -168,7 +175,7 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 
 bool GVCP::iq_limits_valid() const
 {
-    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400;
+    return _enable == 2 && _ss_rate >= 1 && _ss_rate <= 100 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400;
 }
 
 bool GVCP::owns_driver(uint8_t index) const
@@ -196,7 +203,7 @@ const char *GVCP::prearm_error() const
         return "check THR_MIN and THR_MAX";
     }
     if (!iq_limits_valid()) {
-        return "invalid IQ_MAX";
+        return "invalid IQ_MAX or SS_RATE";
     }
     if (AP_HAL::millis() - _last_iq_ms > 50) {
         return "pedal task stale";
@@ -242,6 +249,11 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         _last_max_v = _thr_max.get();
         stop();
     }
+    if (_ss_rate.get() != _prev_rate || !is_zero(_iq_max.get() - _prev_iq)) {
+        _prev_rate = _ss_rate.get();
+        _prev_iq = _iq_max.get();
+        stop();
+    }
     const uint8_t seen = _can.seen_nodes();
     if (seen != _seen_nodes || (_ready && !output_enabled)) {
         stop();
@@ -253,7 +265,10 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         if (!_prearm_phase) { stop(); }
         _prearm_phase = true;
         _stop_queued = _can.send_iq_pair(0);
-        if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_stop_queued ||
+        if (!_stop_queued || _can.fault_in_batch() || (seen && !_can.pair_healthy())) {
+            _start.fault(now, !_stop_queued ? PedalStart::Reason::SEND_FAILED : PedalStart::Reason::CAN_STATUS);
+        }
+        if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_stop_queued || _can.fault_in_batch() ||
             _gear == Gear::Invalid || !boot_idle() || !_can.pair_stopped()) {
             stop();
         } else if (!_zero_timing) {
@@ -272,39 +287,44 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     const float rear = _can.motor(1).rpm;
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
     const int8_t direction = _gear == Gear::Reverse ? -1 : 1;
-    if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid ||
-        _gear == Gear::Invalid || !_can.pair_healthy() ||
-        (in_gear && (front * direction < -10 || rear * direction < -10))) {
-        stop();
-    } else if (!_ready) {
-        // Confirm a valid released input after output permission and interruptions.
-        // Once driving, lifting and reapplying the pedal while coasting is allowed.
-        _ready = false;
-        if (!is_zero(_throttle) || !_can.pair_stopped()) {
-            stop();
-        } else if (!_zero_timing) {
-            _zero_timing = true;
-            _zero_ms = now;
-        } else {
-            _zero_confirmed = now - _zero_ms >= 300;
-            _ready = output_enabled && in_gear && _zero_confirmed;
-        }
+    using R = PedalStart::Reason;
+    R why = R::NO_ERROR_SS;
+    if (elapsed > 50) {
+        why = R::DEADLINE;
+    } else if (!_can.pair_healthy() || _can.fault_in_batch()) {
+        why = R::CAN_STATUS;
+    } else if (!iq_limits_valid() || !_throttle_valid) {
+        why = R::BAD_INPUT;
+    } else if (in_gear && (front * direction < -10 || rear * direction < -10)) {
+        why = R::REVERSE_MOTION;
     }
 
-    // Truncate to 0.1 A so the encoded value never exceeds the requested limit.
-    const int16_t da = _ready && in_gear ?
-        int16_t(direction * Pedal3080::fraction(_throttle) * _iq_max.get() * 10.0f) : 0;
+    int16_t da = 0;
+    if (why != R::NO_ERROR_SS) {
+        stop();
+        _start.fault(now, why);
+    } else if (!manual_mode || !in_gear) {
+        stop();
+    } else {
+        // The LTMIN pair has a common signed linear target after gear selection.
+        const int16_t goal = int16_t(direction * _throttle * _iq_max.get() * 10.0f);
+        const bool moving = (!(seen & 1U) || front * direction > 10) &&
+                            (!(seen & 2U) || rear * direction > 10);
+        da = _start.step(now, elapsed, _throttle, goal, uint16_t(_ss_rate.get()),
+                         _can.pair_stopped(), moving);
+        _ready = _start.ready();
+    }
     _target_current = da * 0.1f;
     _stop_queued = false;
-    if (da != 0 && _can.send_iq_pair(da)) {
-        return;
-    }
+    if (da != 0 && _can.send_iq_pair(da)) { return; }
     if (da != 0) {
         stop();
+        _start.fault(now, R::SEND_FAILED);
     }
     _stop_queued = _can.send_iq_pair(0);
     if (!_stop_queued) {
         stop();
+        _start.fault(now, R::SEND_FAILED);
     }
 }
 #endif
@@ -392,6 +412,8 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
     if (_pedal_iq) {
+        gcs().send_named_float("GV_STATE", float(uint8_t(_start.phase)));
+        gcs().send_named_float("GV_LAST", float(uint8_t(_start.last_fault)));
         gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);
         gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
     }

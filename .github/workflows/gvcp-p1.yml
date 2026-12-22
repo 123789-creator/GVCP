@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/gvcp-manual, feature/p1-dual-iq, bench/p1-ltmin-3080]
+    branches: [feature/gvcp-manual, feature/p1-dual-iq, bench/p1-ltmin-softstart]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -39,13 +39,13 @@ jobs:
           python3 -c 'from pathlib import Path; import struct; b=Path("firmware/AP_Bootloader.bin").read_bytes(); a=Path("firmware/ardurover.bin").read_bytes(); assert 8 <= len(b) <= 0x20000; assert 8 <= len(a) <= 0x1e0000; assert 0x08000000 <= (struct.unpack_from("<I", b, 4)[0] & ~1) < 0x08020000; assert 0x08020000 <= (struct.unpack_from("<I", a, 4)[0] & ~1) < 0x08200000; print("Flash size and reset vector checks passed")'
           printf 'AP_Bootloader.bin: 0x08000000\nardurover.bin: 0x08020000\n' > firmware/flash-addresses.txt
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
-          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: 30/80 LT THR_MIN" in a'
+          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: SOFT LTMIN LINEAR" in a'
           git rev-parse HEAD > firmware/source-commit.txt
-          printf '%s\n' 'P1 LTMIN 30/80 | bench only | board 2005' 'Mode 2: continuous Iq, no RPM cap. Check saved IQ_MAX with motor power isolated.' '30% pedal requests 80% Iq. Verify independent limits and shutdown before commissioning.' 'Use ardurover.apj for Mission Planner. AP_Bootloader.bin is not an application.' > firmware/README.txt
+          printf '%s\n' 'P1 LTMIN LINEAR SOFT START | bench only | board 2005' 'Mode 2: continuous Iq, no RPM cap. Check saved IQ_MAX with motor power isolated.' 'Release below 5% for 300ms. Zero hold 300ms, fault hold 800ms. SS_RATE default 5 A/s. Verify independent limits and shutdown before commissioning.' 'Use ardurover.apj for Mission Planner. AP_Bootloader.bin is not an application.' > firmware/README.txt
           cd firmware
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: P1-LTMIN-3080-Bench
+          name: P1-LTMIN-SoftStart
           path: firmware/
           if-no-files-found: error

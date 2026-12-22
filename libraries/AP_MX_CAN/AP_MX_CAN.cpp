@@ -29,6 +29,7 @@ void AP_MX_CAN::init(uint8_t, bool)
 
 void AP_MX_CAN::update()
 {
+    _batch_fault = false;
     if (_can_iface == nullptr) {
         return;
     }
@@ -85,6 +86,7 @@ void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_m
         m.faults = uint32_t(frame.data[3]) |
                    (uint32_t(frame.data[4]) << 8) |
                    (uint32_t(frame.data[5]) << 16);
+        _batch_fault = _batch_fault || m.faults != 0;
         m.status2_ms = timestamp_ms;
         m.status2_received = true;
         break;

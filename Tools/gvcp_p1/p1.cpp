@@ -114,7 +114,7 @@ int main() {
     using namespace AP_HAL;
     GVCP v;
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;
-    v._iq_max.v=10; v._rpm_max.v=1000;
+    v._ss_rate.v=5; v._iq_max.v=10; v._rpm_max.v=1000;
     v.init();
     auto step=[&](int rpm,int mask=3,int fault=0,int delta=10,bool output=true){
         tick+=delta;
@@ -163,23 +163,74 @@ int main() {
     for(int i=0;i<50;i++)assert(!boot(0));
     v._thr_min.v=0.8f;
     puts("Strict 0.8V prearm boundary, restart, stale data, invalid input, K2, STOP failure, separate drive permission passed");
-    auto start=[&](){
-        analog.v=0.8f;
-        for(int i=0;i<45;i++) assert(step(0)==0);
+    using P = PedalStart::Phase;
+    using R = PedalStart::Reason;
+    auto low=[&](int cycles) {
+        analog.v=.8f;
+        for(int i=0;i<cycles;i++)assert(step(0)==0);
+    };
+    auto press=[&]() {
+        assert(v._start.phase==P::ARMED_ZERO);
         analog.v=2.8f;
-        assert(step(0)==85);
+        for(int i=0;i<30;i++)assert(step(0)==0 && v._start.phase==P::ZERO_HOLD);
+        assert(step(0)==0 && v._start.phase==P::SOFT_START);
+        assert(step(0)==0);
+        assert(step(0)==1);
+    };
+    auto start=[&](){
+        low(120);
+        press();
+        for(int i=3;i<=100;i++)assert(step(500)==i/2);
+        assert(v._start.phase==P::RUNNING_IQ);
     };
     start();
-    for(int i=1;i<=1000;i++) assert(step(500,i%5?0:3)==85);
-    printf("10 seconds continuous: 1000 cycles, 2000 frames, 8.5 A each, 1 active node\n");
-    assert(step(1000)==85);
-    assert(step(-11)==0);
+    for(int i=1;i<=1000;i++)assert(step(500,i%5?0:3)==50);
+    assert(step(1000)==50);
+    assert(step(-11)==0 && v._start.phase==P::FAULT_HOLD);
     start();
-    for(int i=1;i<=20;i++) assert(step(500,1)==85);
-    assert(step(500,1)==0);
+    for(int i=1;i<=20;i++)assert(step(500,1)==50);
+    assert(step(500,1)==0 && v._start.phase==P::FAULT_HOLD);
     start(); assert(step(500,3,64)==0);
+    for(int i=0;i<200;i++)assert(step(0)==0 && !v._ready);
+    low(29);
+    analog.v=4.8f;
+    for(int i=0;i<200;i++)assert(step(0)==0 && !v._ready);
     start(); assert(step(500,3,0,51)==0);
-    start(); bus.fail_once=true; assert(step(500)==0);
+    start(); bus.fail_once=true; assert(step(500)==0 && v._start.last_fault==R::SEND_FAILED);
     start(); assert(step(500,3,0,10,false)==0);
-    puts("Reverse motion, timeout, fault, scheduler delay, rear TX failure, output inhibit passed");
+    start(); low(1); analog.v=4.8f;
+    for(int i=0;i<200;i++)assert(step(0)==0);
+    low(31);press();
+    for(int i=1;i<150;i++)assert(step(0)>0);
+    assert(step(0)==0 && v._start.phase==P::FAULT_HOLD && v._start.last_fault==R::NO_MOTION);
+    low(79); assert(v._start.phase==P::FAULT_HOLD);
+    low(30); assert(!v._ready);
+    low(1);press();
+    // Transient fault then healthy in the same receive batch.
+    const uint8_t bad[]={70,70,3,1,0,0,0,1};
+    bus.rx.emplace_back(0x9802d0efU,bad,8);
+    assert(step(100)==0 && v._start.phase==P::FAULT_HOLD);
+    start();
+    pins.f=false;pins.r=true;
+    for(int i=0;i<80;i++)assert(step(0)==0);
+    low(40); analog.v=4.8f;
+    for(int i=0;i<32;i++)assert(step(0)==0);
+    assert(step(0)==-1);
+    for(int i=3;i<=200;i++)assert(step(-500)==-i/2);
+    analog.v=2.8f;assert(step(-500)==-50);
+    v._iq_max.v=20;assert(step(-500)==0);
+    pins.f=true; pins.r=false;
+    auto dual=[&](int rear_rpm){
+        const unsigned raw=32000+rear_rpm;
+        const uint8_t one[]={61,1,0,125,0,125,uint8_t(raw),uint8_t(raw>>8)};
+        const uint8_t two[]={70,70,3,0,0,0,0,1};
+        bus.rx.emplace_back(0x9801d0f0U,one,8);
+        bus.rx.emplace_back(0x9802d0f0U,two,8);
+        return step(v._target_current>0 ? 100 : 0);
+    };
+    analog.v=.8f;for(int i=0;i<60;i++)assert(dual(0)==0);
+    analog.v=4.8f;for(int i=0;i<32;i++)assert(dual(0)==0);
+    for(int i=0;i<150;i++)assert(dual(0)>0);
+    assert(dual(0)==0 && v._start.last_fault==R::NO_MOTION);
+    puts("PASS linear paired frames, hold, ramp, release, no motion, reverse, stale CAN, transient fault, TX, inhibit");
 }

@@ -2,7 +2,7 @@ name: test ap_periph
 
 on: 
   push:
-    branches-ignore: ['bench/p1-ltmin-3080']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-softstart']
     paths-ignore:
       # remove other vehicles than copter
       - 'AntennaTracker/**'

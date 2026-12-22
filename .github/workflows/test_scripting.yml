@@ -2,7 +2,7 @@ name: test scripting
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-softstart']
     paths: # only run for scripting changes
       - 'libraries/AP_Scripting/tests/docs_check.py'
       - 'libraries/AP_Scripting/generator/**'
