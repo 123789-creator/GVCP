@@ -49,7 +49,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Description: Maximum increase in commanded Iq magnitude per second per axle.
     // @Units: A/s
     // @Range: 1 100
-    AP_GROUPINFO("SS_RATE", 10, GVCP, _ss_rate, 5),
+    AP_GROUPINFO("SS_RATE", 10, GVCP, _ss_rate, 7),
 
     AP_GROUPEND
 };
@@ -84,7 +84,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: SOFT LTMIN LINEAR, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: SOFT7 LTMIN LINEAR, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -412,6 +412,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
     if (_pedal_iq) {
+        gcs().send_named_float("GV_RATE", float(_ss_rate.get()));
         gcs().send_named_float("GV_STATE", float(uint8_t(_start.phase)));
         gcs().send_named_float("GV_LAST", float(uint8_t(_start.last_fault)));
         gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);

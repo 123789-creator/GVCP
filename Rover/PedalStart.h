@@ -14,6 +14,7 @@ public:
         timing = false;
         current_ma = 0;
         waiting_motion = false;
+        motion_seen = false;
     }
 
     void fault(uint32_t now, Reason why) {
@@ -68,9 +69,10 @@ public:
         const int16_t da = int16_t(current_ma / 100U);
         if (da != 0 && !moving) {
             if (!waiting_motion) { waiting_motion = true; stamp = now; }
-            if (now - stamp >= 1500U) { fault(now, Reason::NO_MOTION); return 0; }
+            if (now - stamp >= (motion_seen ? 1500U : 2000U)) { fault(now, Reason::NO_MOTION); return 0; }
         } else {
             waiting_motion = false;
+            if (da != 0 && moving) { motion_seen = true; }
         }
         return goal_da > 0 ? da : -da;
     }
@@ -79,4 +81,5 @@ private:
     uint32_t current_ma = 0;
     bool timing = false;
     bool waiting_motion = false;
+    bool motion_seen = false;
 };

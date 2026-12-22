@@ -201,7 +201,7 @@ int main() {
     start(); low(1); analog.v=4.8f;
     for(int i=0;i<200;i++)assert(step(0)==0);
     low(31);press();
-    for(int i=1;i<150;i++)assert(step(0)>0);
+    for(int i=1;i<200;i++)assert(step(0)>0);
     assert(step(0)==0 && v._start.phase==P::FAULT_HOLD && v._start.last_fault==R::NO_MOTION);
     low(79); assert(v._start.phase==P::FAULT_HOLD);
     low(30); assert(!v._ready);
@@ -230,7 +230,7 @@ int main() {
     };
     analog.v=.8f;for(int i=0;i<60;i++)assert(dual(0)==0);
     analog.v=4.8f;for(int i=0;i<32;i++)assert(dual(0)==0);
-    for(int i=0;i<150;i++)assert(dual(0)>0);
+    for(int i=0;i<200;i++)assert(dual(0)>0);
     assert(dual(0)==0 && v._start.last_fault==R::NO_MOTION);
     puts("PASS linear paired frames, hold, ramp, release, no motion, reverse, stale CAN, transient fault, TX, inhibit");
 }
