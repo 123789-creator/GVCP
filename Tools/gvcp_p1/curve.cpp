@@ -109,10 +109,11 @@ GCS &gcs(){static GCS g;return g;}
 #undef private
 #include "libraries/AP_MX_CAN/AP_MX_CAN.cpp"
 #include "Rover/GVCP.cpp"
+#include "mock_arming.h"
 #include <cstdio>
 int main(int argc,char**) {
     using namespace AP_HAL;
-    GVCP v;
+    GVCP &v=rover.g2.gvcp;
     v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.49f;
     v._iq_max.v=10; v._rpm_max.v=1000;
     v.init();
@@ -153,5 +154,34 @@ int main(int argc,char**) {
     zero();
     analog.v=4.49f; assert(step(15,true)==100);
     assert(step(15,true,2)==0 && !v._ready);
-    puts("PASS dual K2 prearm, partial status, fault, motion, linear Iq, dropout and recovery");
+    AP_Arming_Rover a;
+    auto cycle=[&](int mask=15,int fault=0) {
+        step(mask,a.armed,fault);
+        a.gvcp_monitor();
+        if (tick%1000==0) a.gvcp_startup();
+    };
+    analog.v=.49f;
+    for(int i=0;i<210;i++)cycle();
+    assert(a.armed);
+    for(int i=0;i<20;i++)cycle(single);
+    assert(a.armed);
+    cycle(single);
+    assert(!a.armed && !v._ready && bus.last_da==0);
+    assert(strstr(v.controller_error(),single==3?"240":"239"));
+    analog.v=.5f; // equality fails the strict prearm check
+    for(int i=0;i<210;i++)cycle();
+    assert(!a.armed);
+    analog.v=.49f;
+    a.permit=false;
+    for(int i=0;i<210;i++)cycle();
+    assert(!a.armed);
+    a.permit=true;
+    for(int i=0;i<110;i++)cycle();
+    assert(a.armed);
+    cycle(15,single==3?1:2);
+    assert(!a.armed && !v._ready && bus.last_da==0);
+    a.gvcp_cancel_restart();
+    for(int i=0;i<350;i++)cycle();
+    assert(!a.armed && v.can_arm());
+    puts("PASS loss, fault, full prearm retry and manual cancellation");
 }

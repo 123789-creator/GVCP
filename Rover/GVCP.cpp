@@ -77,7 +77,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL LTMIN, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL RELOCK, Iq, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -181,6 +181,30 @@ bool GVCP::owns_driver(uint8_t index) const
 #endif
 }
 
+const char *GVCP::controller_error() const
+{
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_can.online_nodes() == 0) {
+        return "both K2 offline";
+    }
+    if (!_can.online(0)) {
+        return "K2 239 feedback missing";
+    }
+    if (!_can.online(1)) {
+        return "K2 240 feedback missing";
+    }
+    if (_can.motor(0).faults) {
+        return "K2 239 fault";
+    }
+    if (_can.motor(1).faults) {
+        return "K2 240 fault";
+    }
+    return nullptr;
+#else
+    return "CAN unavailable";
+#endif
+}
+
 // One source of truth for the local start request and the GCS explanation.
 const char *GVCP::prearm_error() const
 {
@@ -206,18 +230,8 @@ const char *GVCP::prearm_error() const
     if (!_prearm_phase || !boot_idle()) {
         return "need 0 <= pedal < THR_MIN";
     }
-    if (!_can.seen_nodes()) {
-        return "no K2 feedback";
-    }
-    if (!_can.pair_healthy()) {
-        if (_can.motor(0).faults) {
-            return "K2 239 fault";
-        }
-        if (_can.motor(1).faults) {
-            return "K2 240 fault";
-        }
-        return !_can.online(0) ?
-               "K2 239 feedback missing" : "K2 240 feedback missing";
+    if (const char *problem = controller_error()) {
+        return problem;
     }
     if (!_stop_queued) {
         return "CAN STOP not queued";

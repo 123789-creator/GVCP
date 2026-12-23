@@ -536,4 +536,5 @@ void Rover::update_gvcp()
 {
     g2.gvcp.update(control_mode == &mode_manual,
                    arming.gvcp_output_enabled() && hal.util->get_soft_armed());
+    arming.gvcp_monitor();
 }

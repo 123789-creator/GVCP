@@ -2,7 +2,7 @@ name: Cygwin Build
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-required']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock']
     paths-ignore:
       # remove other vehicles
       - 'AntennaTracker/**'

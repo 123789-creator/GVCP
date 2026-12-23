@@ -7,15 +7,38 @@ bool AP_Arming_Rover::mx_can_armable(uint8_t index) const
     return rover.g2.gvcp.owns_driver(index) && rover.g2.gvcp.can_arm();
 }
 
-// Run outside the 100 Hz drive task. Never re-arm automatically after disarm.
+// Called after the drive task has already requested STOP on invalid feedback.
+void AP_Arming_Rover::gvcp_monitor()
+{
+    if (!rover.g2.gvcp.pedal_iq()) {
+        return;
+    }
+    const char *problem = rover.g2.gvcp.controller_error();
+    const uint32_t now = AP_HAL::millis();
+    if (problem != nullptr) {
+        if (armed && disarm(Method::GVCP_LOCAL, true)) {
+            // Only this disarm can request another automatic arm.
+            _gvcp_request = GVCPRequest::FaultRecovery;
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "GVCP: locked, auto retry after checks");
+        }
+        if (_gvcp_alarm != problem || now - _gvcp_notice_ms >= 5000U) {
+            _gvcp_alarm = problem;
+            _gvcp_notice_ms = now;
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "GVCP: %s", problem);
+        }
+    } else if (_gvcp_alarm != nullptr) {
+        _gvcp_alarm = nullptr;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP: both K2 online, faults clear");
+    }
+}
+
+// Called at 1 Hz after the normal Rover pre-arm checks.
 void AP_Arming_Rover::gvcp_startup()
 {
-    if (_gvcp_start_pending && !armed && rover.g2.gvcp.pedal_iq() &&
+    if (_gvcp_request != GVCPRequest::None && !armed && rover.g2.gvcp.pedal_iq() &&
         rover.control_mode == &rover.mode_manual && rover.g2.gvcp.can_arm() &&
         AP_Notify::flags.pre_arm_check) {
-        if (arm(Method::GVCP_LOCAL, true)) {
-            _gvcp_start_pending = false;
-        }
+        arm(Method::GVCP_LOCAL, true);
     }
 }
 
@@ -173,6 +196,7 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
         return false;
     }
 
+    gvcp_cancel_restart();
     // Set the SmartRTL home location. If activated, SmartRTL will ultimately try to land at this point
     rover.g2.smart_rtl.set_home(true);
 
@@ -195,7 +219,7 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
 bool AP_Arming_Rover::disarm(const AP_Arming::Method method, bool do_disarm_checks)
 {
     if (rover.g2.gvcp.pedal_iq()) {
-        _gvcp_start_pending = false;
+        gvcp_cancel_restart();
         rover.g2.gvcp.stop();
     }
     if (!AP_Arming::disarm(method, do_disarm_checks)) {
