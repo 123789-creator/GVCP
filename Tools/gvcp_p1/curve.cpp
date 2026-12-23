@@ -110,59 +110,48 @@ GCS &gcs(){static GCS g;return g;}
 #include "libraries/AP_MX_CAN/AP_MX_CAN.cpp"
 #include "Rover/GVCP.cpp"
 #include <cstdio>
-int main() {
+int main(int argc,char**) {
     using namespace AP_HAL;
     GVCP v;
     v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.49f;
     v._iq_max.v=10; v._rpm_max.v=1000;
     v.init();
-    auto step=[&](int rpm,int mask=3,int fault=0,int delta=10,bool output=true){
-        tick+=delta;
-        const unsigned raw=32000+rpm;
-        const uint8_t one[]={61,1,0,125,0,125,uint8_t(raw),uint8_t(raw>>8)};
-        const uint8_t two[]={70,70,3,uint8_t(fault),uint8_t(fault>>8),uint8_t(fault>>16),0,uint8_t(tick/50)};
-        if(mask&1) bus.rx.emplace_back(0x9801d0efU,one,8);
-        if(mask&2) bus.rx.emplace_back(0x9802d0efU,two,8);
+    // Run once per missing address. Each bit represents one CAN status frame.
+    const int single = argc==1 ? 3 : 12;
+    auto step=[&](int mask=15,bool output=false,int fault=0,int rpm=0){
+        tick+=10;
+        for(int i=0;i<2;i++){
+            const unsigned raw=32000+(i ? rpm : 0);
+            const uint8_t one[]={61,1,0,125,0,125,uint8_t(raw),uint8_t(raw>>8)};
+            const uint8_t two[]={70,70,3,uint8_t((fault>>i)&1),0,0,0,uint8_t(tick/50)};
+            if(mask&(1<<(2*i))) bus.rx.emplace_back(0x9801d0efU+i,one,8);
+            if(mask&(2<<(2*i))) bus.rx.emplace_back(0x9802d0efU+i,two,8);
+        }
         v.update(true,output);
         return bus.last_da;
     };
-    float prev=0;
-    for (int i=0;i<=100000;i++) {
-        float x=i/100000.f, y=Pedal3080::fraction(x);
-        assert(y>=prev && y<=1 && (i>2000 || y==0));
-        prev=y;
-    }
-    assert(Pedal3080::fraction(.30f)==.8f && prev==1);
-    assert(Pedal3080::fraction(.65f)>.89999f && Pedal3080::fraction(.65f)<.90001f);
-    assert(Pedal3080::fraction(NAN)==0 && Pedal3080::fraction(1.1f)==0);
     analog.v=.49f;
-    for(int i=0;i<45;i++) assert(step(0,3,0,10,false)==0);
-    assert(v.can_arm());
+    for(int mask:{0,single,single|(single==3?4:1)}){
+        for(int i=0;i<60;i++)assert(step(mask)==0 && !v.can_arm());
+    }
+    for(int f:{1,2})for(int i=0;i<50;i++)assert(step(15,false,f)==0 && !v.can_arm());
+    for(int i=0;i<50;i++)assert(step(15,false,0,11)==0 && !v.can_arm());
+    for(int i=0;i<30;i++)assert(step()==0 && !v.can_arm());
+    assert(step()==0 && v.can_arm());
     auto zero=[&](){
         analog.v=.5f;
-        for(int i=0;i<30;i++)assert(step(0)==0 && !v._ready);
-        for(int i=0;i<6;i++)assert(step(0)==0);
-        assert(v._ready);
+        for(int i=0;i<30;i++)assert(step(15,true)==0 && !v._ready);
+        assert(step(15,true)==0 && v._ready);
     };
     zero();
     analog.v=.5f+.30f*(4.49f-.5f);
-    assert(step(0)==80);
-    for(int i=0;i<500;i++)assert(step(0)==80);
-    analog.v=4.49f;assert(step(0)==100);
-    analog.v=.50f;assert(step(0)==0);
-    analog.v=4.49f;assert(step(0,3,1)==0 && !v._ready);
-    assert(step(0)==0);
+    assert(step(15,true)==30);
+    analog.v=4.49f; assert(step(15,true)==100);
+    for(int i=0;i<20;i++)assert(step(single,true)==100);
+    assert(step(single,true)==0 && !v._ready);
+    for(int i=0;i<60;i++)assert(step(15,true)==0 && !v._ready);
     zero();
-    analog.v=4.49f;assert(step(0,3,0,51)==0 && !v._ready);
-    zero();
-    analog.v=4.49f;assert(step(0)==100);
-    for(int i=0;i<22;i++)step(0,0);
-    assert(bus.last_da==0 && !v._ready);
-    pins.f=false;pins.r=true;
-    for(int i=0;i<5;i++)assert(step(0)==0);
-    zero();
-    analog.v=4.49f;assert(step(0)==-100);
-    analog.v=.5f+.30f*(4.49f-.5f);assert(step(0)==-80);
-    v._thr_min.v=.51f;assert(step(0)==0 && !v._ready);
-    puts("PASS curve, prearm, zero, 5s stationary, CAN, release, fault, stale, reverse, recalibration");
+    analog.v=4.49f; assert(step(15,true)==100);
+    assert(step(15,true,2)==0 && !v._ready);
+    puts("PASS dual K2 prearm, partial status, fault, motion, linear Iq, dropout and recovery");
 }

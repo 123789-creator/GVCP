@@ -2,7 +2,7 @@ name: test sub
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-required']
     paths-ignore:
       # remove other vehicles
       - 'AntennaTracker/**'

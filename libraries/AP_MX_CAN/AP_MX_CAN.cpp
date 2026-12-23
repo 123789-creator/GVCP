@@ -171,8 +171,7 @@ uint8_t AP_MX_CAN::online_nodes() const
 
 bool AP_MX_CAN::pair_healthy() const
 {
-    const uint8_t seen = seen_nodes();
-    return seen != 0 && online_nodes() == seen && !_motor[0].faults && !_motor[1].faults;
+    return online_nodes() == 3U && !_motor[0].faults && !_motor[1].faults;
 }
 
 bool AP_MX_CAN::pair_stopped() const

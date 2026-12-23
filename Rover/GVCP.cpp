@@ -1,5 +1,4 @@
 #include "GVCP.h"
-#include "Pedal3080.h"
 
 #include <AP_Math/AP_Math.h>
 #include <GCS_MAVLink/GCS.h>
@@ -78,7 +77,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: 30/80 LT THR_MIN, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL LTMIN, Iq, NO RPM LIMIT");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -217,7 +216,7 @@ const char *GVCP::prearm_error() const
         if (_can.motor(1).faults) {
             return "K2 240 fault";
         }
-        return ((_can.seen_nodes() & 1U) && !_can.online(0)) ?
+        return !_can.online(0) ?
                "K2 239 feedback missing" : "K2 240 feedback missing";
     }
     if (!_stop_queued) {
@@ -293,7 +292,7 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
 
     // Truncate to 0.1 A so the encoded value never exceeds the requested limit.
     const int16_t da = _ready && in_gear ?
-        int16_t(direction * Pedal3080::fraction(_throttle) * _iq_max.get() * 10.0f) : 0;
+        int16_t(direction * _throttle * _iq_max.get() * 10.0f) : 0;
     _target_current = da * 0.1f;
     _stop_queued = false;
     if (da != 0 && _can.send_iq_pair(da)) {
@@ -402,7 +401,7 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_IQ_REQ", _target_current);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     gcs().send_named_float("GV_RPM_REQ", _target_rpm);
-    const bool online = _pedal_iq ? (_seen_nodes != 0 && _can.online_nodes() == _seen_nodes) : _can.online();
+    const bool online = _pedal_iq ? (_can.online_nodes() == 3U) : _can.online();
     gcs().send_named_float("GV_ONLINE", online ? 1.0f : 0.0f);
     gcs().send_named_float("GV_TX_Q", (_stop_queued || (_pedal_iq && !is_zero(_target_current))) ? 1.0f : 0.0f);
     gcs().send_named_float("GV_READY", _ready ? 1.0f : 0.0f);
