@@ -1,7 +1,7 @@
 name: GVCP P1 Rover build
 on:
   push:
-    branches: [feature/gvcp-manual, feature/p1-dual-iq, bench/p1-ltmin-dual-relock]
+    branches: [feature/gvcp-manual, feature/p1-dual-iq, bench/p1-ltmin-dual-relock, bench/p1-dual-half-slew-1224]
     paths:
       - 'libraries/AP_HAL_ChibiOS/hwdef/SULILGH7-P1-P2/**'
       - '.github/workflows/gvcp-p1.yml'
@@ -41,11 +41,11 @@ jobs:
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
           python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: DUAL RELOCK" in a'
           git rev-parse HEAD > firmware/source-commit.txt
-          printf '%s\n' 'P1 LTMIN LINEAR DUAL RELOCK | bench only | board 2005' 'Mode 2: continuous Iq, no RPM cap. Check saved IQ_MAX with motor power isolated.' 'Loss of K2 239/240 or reported fault disarms. Automatic rearm after checks. Manual disarm cancels retry. Linear Iq. Verify independent limits and shutdown before commissioning.' 'Use ardurover.apj for Mission Planner. AP_Bootloader.bin is not an application.' > firmware/README.txt
+          printf '%s\n' 'P1 DUAL HALF SLEW | bench only | board 2005' 'Mode 2: continuous Iq, no RPM cap. Check saved IQ_MAX with motor power isolated.' 'Loss of K2 239/240 or reported fault disarms. Automatic rearm after checks. Manual disarm cancels retry. Above half pedal bypasses slew even from rest. Single ADC cannot detect all ground faults. Verify independent limits and shutdown before commissioning.' 'Use ardurover.apj for Mission Planner. AP_Bootloader.bin is not an application.' > firmware/README.txt
           cd firmware
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: P1-Dual-Relock
+          name: P1-Dual-Half-Slew
           path: firmware/
           if-no-files-found: error

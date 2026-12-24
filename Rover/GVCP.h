@@ -68,6 +68,7 @@ private:
     float _throttle = 0;
     float _target_rpm = 0;
     float _target_current = 0;
+    uint32_t _iq_mA = 0; // Unsigned magnitude. Keep sub-0.1 A increments.
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     bool _stop_queued = false;
     AP_MX_CAN _can;

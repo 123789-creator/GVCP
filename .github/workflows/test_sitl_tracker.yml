@@ -2,7 +2,7 @@ name: test tracker
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224']
     paths-ignore:
       # remove other vehicles
       - 'ArduCopter/**'

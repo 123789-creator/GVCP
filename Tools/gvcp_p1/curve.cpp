@@ -35,6 +35,9 @@ uint64_t micros64(){return uint64_t(tick)*1000;}
 struct AnalogSource {
     float v=0.5f;
     float voltage_average(){return v;}
+    bool override_latest=false;
+    float latest=0;
+    float voltage_latest(){return override_latest ? latest : v;}
     AnalogSource *channel(int){return this;}
 } analog;
 struct GPIO {
@@ -146,7 +149,10 @@ int main(int argc,char**) {
     };
     zero();
     analog.v=.5f+.30f*(4.49f-.5f);
+    for(int i=1;i<=18;i++)assert(step(15,true)==std::min(30,i*170/100));
     assert(step(15,true)==30);
+    analog.v=4.49f;
+    assert(step(15,true)==100);
     analog.v=4.49f; assert(step(15,true)==100);
     for(int i=0;i<20;i++)assert(step(single,true)==100);
     assert(step(single,true)==0 && !v._ready);

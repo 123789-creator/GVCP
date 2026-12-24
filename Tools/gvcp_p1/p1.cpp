@@ -35,6 +35,9 @@ uint64_t micros64(){return uint64_t(tick)*1000;}
 struct AnalogSource {
     float v=0.5f;
     float voltage_average(){return v;}
+    bool override_latest=false;
+    float latest=0;
+    float voltage_latest(){return override_latest ? latest : v;}
     AnalogSource *channel(int){return this;}
 } analog;
 struct GPIO {
@@ -169,7 +172,7 @@ int main() {
         analog.v=0.8f;
         for(int i=0;i<45;i++) assert(step(0)==0);
         analog.v=2.8f;
-        assert(step(0)==50);
+        for(int i=1;i<=20;i++)assert(step(0)==i*5/2);
     };
     start();
     for(int i=1;i<=1000;i++) assert(step(500,i%5?0:3)==50);
@@ -183,5 +186,47 @@ int main() {
     start(); assert(step(500,3,0,51)==0);
     start(); bus.fail_once=true; assert(step(500)==0);
     start(); assert(step(500,3,0,10,false)==0);
+    v._thr_min.v=.9f; v._thr_max.v=4.2f; v._iq_max.v=400;
+    for(int i=0;i<40;i++)assert(!boot(.9f));
+    for(int i=0;i<31;i++)boot(.83f);
+    assert(v.can_arm());
+    auto ready=[&](){
+        analog.override_latest=false;
+        analog.v=.83f;
+        for(int i=0;i<40;i++)assert(step(0)==0);
+        assert(v._ready);
+    };
+    for(float bad:{.1f,4.21f,5.f,NAN,INFINITY}){
+        ready();
+        analog.v=.96f;assert(step(0)==0);
+        analog.v=1.725f; // 25% pedal, 15 A/s
+        assert(step(0,3,0,7)==1);
+        assert(step(0,3,0,13)==3);
+        for(int i=0;i<100;i++)step(0);
+        assert(bus.last_da==153);
+        analog.v=1.f;assert(step(0)==121);
+        analog.v=.83f;assert(step(0)==0);
+        analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
+        analog.latest=bad;analog.override_latest=true;
+        assert(step(0)==0 && !v._throttle_valid && !v._ready && v._iq_mA==0);
+        analog.override_latest=false;
+        for(int i=0;i<40;i++)assert(step(0)==0 && !v._ready);
+        ready();
+        analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
+        analog.latest=1.f;analog.override_latest=true;analog.v=bad;
+        assert(step(0)==0 && !v._ready && v._iq_mA==0);
+    }
+    ready();
+    analog.v=2.55f; // 50%, 25 A/s
+    assert(step(0)==2);assert(step(0)==5);
+    analog.v=2.551f;assert(step(0)==2001);
+    analog.v=.83f;assert(step(0)==0);
+    analog.v=3.54f;assert(step(0)==3200);
+    analog.v=4.2f;assert(step(0)==4000);
+    analog.v=4.21f;assert(step(0)==0 && !v._ready);
+    pins.f=false; pins.r=true;
+    ready();analog.v=1.725f;
+    for(int i=1;i<=100;i++)assert(step(0)==-(i*3/2));
+    puts("PASS 0.9 V, latest/average, immediate STOP, zero recovery, 5..25 A/s, 50% boundary, instant above half, reverse");
     puts("Reverse motion, timeout, fault, scheduler delay, rear TX failure, output inhibit passed");
 }

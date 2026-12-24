@@ -20,7 +20,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @DisplayName: Released pedal voltage
     // @Description: Pre-arm voltage must be strictly below it.
     // @Units: V
-    AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.8f),
+    AP_GROUPINFO("THR_MIN", 2, GVCP, _thr_min, 0.9f),
 
     // @Param: THR_MAX
     // @DisplayName: Fully pressed pedal voltage
@@ -121,6 +121,15 @@ void GVCP::read_inputs(uint32_t now)
     }
     _throttle_valid = _inputs_ready && calibrated() && isfinite(_voltage) &&
                       _voltage >= _thr_min - 0.15f && _voltage <= _thr_max + 0.15f;
+    if (_pedal_iq && _throttle_valid) {
+        // A lifted sensor ground may drive the signal high. A plausible
+        // in-range fault cannot be distinguished with just this one ADC.
+        // Reject over-full readings before clamping, including short peaks
+        // visible in the latest sample but masked by the average.
+        const float latest = _throttle_source->voltage_latest();
+        _throttle_valid = isfinite(latest) && latest >= _thr_min.get() - 0.15f &&
+                          latest <= _thr_max.get() && _voltage <= _thr_max.get();
+    }
     _throttle = _throttle_valid ?
                 constrain_float((_voltage - _thr_min) / (_thr_max - _thr_min), 0, 1) : 0;
     if (_throttle <= 0.02f) {
@@ -132,6 +141,7 @@ void GVCP::stop()
 {
     _target_rpm = 0;
     _target_current = 0;
+    _iq_mA = 0;
     _ready = false;
     _zero_timing = false;
     _zero_confirmed = false;
@@ -304,9 +314,22 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         }
     }
 
-    // Truncate to 0.1 A so the encoded value never exceeds the requested limit.
-    const int16_t da = _ready && in_gear ?
-        int16_t(direction * _throttle * _iq_max.get() * 10.0f) : 0;
+    // Keep the linear target and its original 0.1 A truncation. Rate-limit
+    // magnitude only on increases. Gear changes and all stops clear _iq_mA.
+    const uint32_t request_dA = _ready && in_gear ?
+        uint32_t(_throttle * _iq_max.get() * 10.0f) : 0U;
+    const uint32_t requested_mA = request_dA * 100U;
+    const float half_v = 0.5f * (_thr_min.get() + _thr_max.get());
+    if (_voltage > half_v || requested_mA <= _iq_mA) {
+        // Above half pedal even a step from rest follows the linear target.
+        _iq_mA = requested_mA;
+    } else {
+        // 5..25 A/s, linear in calibrated pedal travel up to half pedal.
+        const uint32_t rise_mA_s = uint32_t(5000.0f + 40000.0f * _throttle);
+        const uint32_t next_mA = _iq_mA + rise_mA_s * elapsed / 1000U;
+        _iq_mA = requested_mA < next_mA ? requested_mA : next_mA;
+    }
+    const int16_t da = int16_t(direction * int16_t(_iq_mA / 100U));
     _target_current = da * 0.1f;
     _stop_queued = false;
     if (da != 0 && _can.send_iq_pair(da)) {

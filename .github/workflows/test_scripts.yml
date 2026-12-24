@@ -2,7 +2,7 @@ name: test scripts
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-dual-relock']
+    branches-ignore: ['bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224']
   pull_request:
   workflow_dispatch:
 
