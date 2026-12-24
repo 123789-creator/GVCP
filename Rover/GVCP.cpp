@@ -29,8 +29,8 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     AP_GROUPINFO("THR_MAX", 3, GVCP, _thr_max, 0.0f),
 
     // @Param: IQ_MAX
-    // @DisplayName: Full pedal Iq
-    // @Description: Per-axle amps at full pedal. Mode 2 uses linear current control.
+    // @DisplayName: Per-axle Iq ceiling
+    // @Description: Per-axle current ceiling for the speed PI in mode 2.
     // @Units: A
     // @Range: 0 400
     AP_GROUPINFO("IQ_MAX", 4, GVCP, _iq_max, 0.0f),
@@ -43,6 +43,37 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Units: RPM
     // @Range: 0 5000
     AP_GROUPINFO("RPM_MAX", 6, GVCP, _rpm_max, 1000),
+
+    // @Param: SPD_MAX
+    // @DisplayName: Full pedal speed reference
+    // @Description: Mode 2, using the K2 speed feedback scale.
+    // @Units: RPM
+    // @Range: 100 5000
+    AP_GROUPINFO("SPD_MAX", 7, GVCP, _speed_max, 5000),
+
+    // @Param: SPD_P
+    // @DisplayName: Speed proportional gain
+    // @Description: Amps per RPM of speed error.
+    // @Range: 0.001 0.2
+    AP_GROUPINFO("SPD_P", 8, GVCP, _speed_p, 0.04f),
+
+    // @Param: SPD_I
+    // @DisplayName: Speed integral gain
+    // @Description: Amps per RPM second.
+    // @Range: 0 0.2
+    AP_GROUPINFO("SPD_I", 9, GVCP, _speed_i, 0.02f),
+
+    // @Param: SPD_ACC
+    // @DisplayName: Speed target ramp
+    // @Description: Maximum reference increase in RPM per second.
+    // @Range: 10 3000
+    AP_GROUPINFO("SPD_ACC", 10, GVCP, _accel, 750.0f),
+
+    // @Param: IQ_RISE
+    // @DisplayName: Peak Iq rise rate
+    // @Description: Amps per second per axle. Half to full rate according to speed error.
+    // @Range: 1 100
+    AP_GROUPINFO("IQ_RISE", 11, GVCP, _rise, 40.0f),
 
     AP_GROUPEND
 };
@@ -77,7 +108,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL RELOCK, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL PI, Iq, bench only");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -137,11 +168,18 @@ void GVCP::read_inputs(uint32_t now)
     }
 }
 
-void GVCP::stop()
+void GVCP::reset_speed()
 {
     _target_rpm = 0;
     _target_current = 0;
-    _iq_mA = 0;
+    _speed.reset();
+    _tracking = false;
+    _stall_ms = 0;
+}
+
+void GVCP::stop()
+{
+    reset_speed();
     _ready = false;
     _zero_timing = false;
     _zero_confirmed = false;
@@ -177,7 +215,11 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 
 bool GVCP::iq_limits_valid() const
 {
-    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400;
+    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400 &&
+           _speed_max >= 100 && _speed_max <= 5000 &&
+           _speed_p >= 0.001f && _speed_p <= 0.2f &&
+           _speed_i >= 0.0f && _speed_i <= 0.2f &&
+           _accel >= 10 && _accel <= 3000 && _rise >= 1 && _rise <= 100;
 }
 
 bool GVCP::owns_driver(uint8_t index) const
@@ -229,7 +271,7 @@ const char *GVCP::prearm_error() const
         return "check THR_MIN and THR_MAX";
     }
     if (!iq_limits_valid()) {
-        return "invalid IQ_MAX";
+        return "invalid speed PI or IQ limits";
     }
     if (AP_HAL::millis() - _last_iq_ms > 50) {
         return "pedal task stale";
@@ -295,7 +337,15 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     const float rear = _can.motor(1).rpm;
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
     const int8_t direction = _gear == Gear::Reverse ? -1 : 1;
+    const uint32_t fs = _can.motor(0).status1_ms;
+    const uint32_t rs = _can.motor(1).status1_ms;
+    // Read time after polling CAN: a frame may arrive during this task.
+    const uint32_t sampled = AP_HAL::millis();
+    if (is_zero(_throttle) && _throttle_valid && _can.pair_stopped()) {
+        _stall_trip = false;
+    }
     if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid ||
+        sampled - fs > 100U || sampled - rs > 100U || _stall_trip ||
         _gear == Gear::Invalid || !_can.pair_healthy() ||
         (in_gear && (front * direction < -10 || rear * direction < -10))) {
         stop();
@@ -314,22 +364,44 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         }
     }
 
-    // Keep the linear target and its original 0.1 A truncation. Rate-limit
-    // magnitude only on increases. Gear changes and all stops clear _iq_mA.
-    const uint32_t request_dA = _ready && in_gear ?
-        uint32_t(_throttle * _iq_max.get() * 10.0f) : 0U;
-    const uint32_t requested_mA = request_dA * 100U;
-    const float half_v = 0.5f * (_thr_min.get() + _thr_max.get());
-    if (_voltage > half_v || requested_mA <= _iq_mA) {
-        // Above half pedal even a step from rest follows the linear target.
-        _iq_mA = requested_mA;
+    int16_t da = 0;
+    if (!_ready || !in_gear || is_zero(_throttle)) {
+        reset_speed();
     } else {
-        // 5..25 A/s, linear in calibrated pedal travel up to half pedal.
-        const uint32_t rise_mA_s = uint32_t(5000.0f + 40000.0f * _throttle);
-        const uint32_t next_mA = _iq_mA + rise_mA_s * elapsed / 1000U;
-        _iq_mA = requested_mA < next_mA ? requested_mA : next_mA;
+        // Equal ratios and matching feedback signs. Limit the faster axle.
+        const float f = front * direction;
+        const float r = rear * direction;
+        const float speed = f > r ? f : r;
+        uint32_t sample_ms = 0;
+        if (!_tracking || (fs != _front_stamp && rs != _rear_stamp)) {
+            if (_tracking) {
+                sample_ms = sampled - _pair_ms;
+                if (sample_ms > 100U) {
+                    sample_ms = 0;
+                }
+            }
+            _front_stamp = fs;
+            _rear_stamp = rs;
+            _pair_ms = sampled;
+            _tracking = true;
+        }
+        const float demand = _throttle * _speed_max.get();
+        da = direction * _speed.step(demand, speed, _iq_max.get(), elapsed,
+                                     sample_ms, _accel.get(), _speed_p.get(),
+                                     _speed_i.get(), _rise.get());
+        _target_rpm = direction * _speed.reference();
+        if (da != 0 && (f <= 10.0f || r <= 10.0f)) {
+            _stall_ms += elapsed;
+            if (_stall_ms >= 2000U) {
+                _stall_trip = true;
+                stop();
+                da = 0;
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: no motion, release pedal");
+            }
+        } else {
+            _stall_ms = 0;
+        }
     }
-    const int16_t da = int16_t(direction * int16_t(_iq_mA / 100U));
     _target_current = da * 0.1f;
     _stop_queued = false;
     if (da != 0 && _can.send_iq_pair(da)) {
@@ -445,6 +517,7 @@ void GVCP::report(uint32_t now)
     const bool healthy = _pedal_iq ? _can.pair_healthy() : _can.healthy();
     gcs().send_named_float("GV_CAN_OK", healthy ? 1.0f : 0.0f);
     if (_pedal_iq) {
+        gcs().send_named_float("GV_STALL", _stall_trip ? 1.0f : 0.0f);
         gcs().send_named_float("GV_NODES", float(_can.online_nodes()));
         gcs().send_named_float("GV_R_RPM", _can.motor(1).rpm);
         gcs().send_named_float("GV_R_IQ", _can.motor(1).current);

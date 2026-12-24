@@ -2,6 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchPermit.h"
+#include "GVSpeedPI.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
 
@@ -68,7 +69,16 @@ private:
     float _throttle = 0;
     float _target_rpm = 0;
     float _target_current = 0;
-    uint32_t _iq_mA = 0; // Unsigned magnitude. Keep sub-0.1 A increments.
+    AP_Int16 _speed_max;
+    AP_Float _speed_p, _speed_i, _accel, _rise;
+    GVSpeedPI _speed;
+    uint32_t _front_stamp = 0;
+    uint32_t _rear_stamp = 0;
+    uint32_t _pair_ms = 0;
+    uint32_t _stall_ms = 0;
+    bool _tracking = false;
+    bool _stall_trip = false;
+    void reset_speed();
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     bool _stop_queued = false;
     AP_MX_CAN _can;

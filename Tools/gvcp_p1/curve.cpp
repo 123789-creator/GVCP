@@ -119,6 +119,8 @@ int main(int argc,char**) {
     GVCP &v=rover.g2.gvcp;
     v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.49f;
     v._iq_max.v=10; v._rpm_max.v=1000;
+    v._speed_max.v=5000; v._speed_p.v=.04f; v._speed_i.v=.02f;
+    v._rise.v=40; v._accel.v=750;
     v.init();
     // Run once per missing address. Each bit represents one CAN status frame.
     const int single = argc==1 ? 3 : 12;
@@ -148,17 +150,18 @@ int main(int argc,char**) {
         assert(step(15,true)==0 && v._ready);
     };
     zero();
+    analog.v=4.49f; assert(step(15,true,0,100)==0);
+    analog.v=.5f;assert(step(15,true)==0);
     analog.v=.5f+.30f*(4.49f-.5f);
-    for(int i=1;i<=18;i++)assert(step(15,true)==std::min(30,i*170/100));
-    assert(step(15,true)==30);
+    for(int i=0;i<60;i++)step(15,true);
+    assert(bus.last_da==100);
     analog.v=4.49f;
-    assert(step(15,true)==100);
-    analog.v=4.49f; assert(step(15,true)==100);
-    for(int i=0;i<20;i++)assert(step(single,true)==100);
+    for(int i=0;i<10;i++)assert(step(single,true)==100);
     assert(step(single,true)==0 && !v._ready);
+    for(int i=0;i<60;i++)assert(step(single,true)==0 && !v._ready);
     for(int i=0;i<60;i++)assert(step(15,true)==0 && !v._ready);
     zero();
-    analog.v=4.49f; assert(step(15,true)==100);
+    analog.v=4.49f; assert(step(15,true)>0 && bus.last_da<=4);
     assert(step(15,true,2)==0 && !v._ready);
     AP_Arming_Rover a;
     auto cycle=[&](int mask=15,int fault=0) {

@@ -15,3 +15,6 @@ sed -n "/^void AP_Arming_Rover::gvcp_monitor()/,/^bool AP_Arming_Rover::gvcp_out
 g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/curve.cpp -o "$tmp/curve"
 "$tmp/curve"
 "$tmp/curve" rear
+
+g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. Tools/gvcp_p1/plant.cpp -o "$tmp/plant"
+"$tmp/plant"

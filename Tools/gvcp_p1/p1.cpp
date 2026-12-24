@@ -118,6 +118,8 @@ int main() {
     GVCP v;
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;
     v._iq_max.v=10; v._rpm_max.v=1000;
+    v._speed_max.v=5000; v._speed_p.v=.04f; v._speed_i.v=.02f;
+    v._rise.v=40; v._accel.v=750;
     v.init();
     auto step=[&](int rpm,int mask=3,int fault=0,int delta=10,bool output=true){
         tick+=delta;
@@ -172,20 +174,22 @@ int main() {
         analog.v=0.8f;
         for(int i=0;i<45;i++) assert(step(0)==0);
         analog.v=2.8f;
-        for(int i=1;i<=20;i++)assert(step(0)==i*5/2);
+        for(int i=1;i<=60;i++)step(0);
+        assert(bus.last_da==100);
     };
     start();
-    for(int i=1;i<=1000;i++) assert(step(500,i%5?0:3)==50);
-    printf("10 seconds continuous: 1000 cycles, 2000 frames, 5.0 A each, 2 active nodes\n");
-    assert(step(1000)==50);
-    assert(step(-11)==0);
+    for(int i=1;i<=1000;i++)assert(step(100,i%5?0:3)==100);
+    assert(v._speed.integral()==0);
+    assert(step(2700)==0);
+    assert(step(-11)==0 && !v._ready);
     start();
-    for(int i=1;i<=20;i++) assert(step(500,1)==50);
-    assert(step(500,1)==0);
+    for(int i=1;i<=20;i++)assert(step(100,1)==100);
+    assert(step(100,1)==0);
     start(); assert(step(500,3,64)==0);
     start(); assert(step(500,3,0,51)==0);
-    start(); bus.fail_once=true; assert(step(500)==0);
-    start(); assert(step(500,3,0,10,false)==0);
+    start(); bus.fail_once=true; assert(step(100)==0 && !v._ready);
+    start(); assert(step(100,3,0,10,false)==0);
+    puts("PASS saturation, overspeed coast, wrong direction, timeout, fault, scheduler, TX failure, inhibit");
     v._thr_min.v=.9f; v._thr_max.v=4.2f; v._iq_max.v=400;
     for(int i=0;i<40;i++)assert(!boot(.9f));
     for(int i=0;i<31;i++)boot(.83f);
@@ -199,34 +203,54 @@ int main() {
     for(float bad:{.1f,4.21f,5.f,NAN,INFINITY}){
         ready();
         analog.v=.96f;assert(step(0)==0);
-        analog.v=1.725f; // 25% pedal, 15 A/s
-        assert(step(0,3,0,7)==1);
-        assert(step(0,3,0,13)==3);
+        analog.v=1.725f;
+        assert(step(0,3,0,7)>0);
+        assert(step(0,3,0,13)<=8);
         for(int i=0;i<100;i++)step(0);
-        assert(bus.last_da==153);
-        analog.v=1.f;assert(step(0)==121);
-        analog.v=.83f;assert(step(0)==0);
-        analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
+        assert(bus.last_da>0 && bus.last_da<=408);
+        analog.v=.83f;assert(step(0)==0 && v._target_rpm==0);
+        analog.v=1.f;assert(step(0)>0);
         analog.latest=bad;analog.override_latest=true;
-        assert(step(0)==0 && !v._throttle_valid && !v._ready && v._iq_mA==0);
+        assert(step(0)==0 && !v._throttle_valid && !v._ready && v._speed.integral()==0);
         analog.override_latest=false;
         for(int i=0;i<40;i++)assert(step(0)==0 && !v._ready);
         ready();
-        analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
+        analog.v=1.f;assert(step(0)>0);
         analog.latest=1.f;analog.override_latest=true;analog.v=bad;
-        assert(step(0)==0 && !v._ready && v._iq_mA==0);
+        assert(step(0)==0 && !v._ready && v._target_rpm==0);
     }
     ready();
-    analog.v=2.55f; // 50%, 25 A/s
-    assert(step(0)==2);assert(step(0)==5);
-    analog.v=2.551f;assert(step(0)==2001);
+    analog.v=2.55f;
+    int prev=step(0);assert(prev>0 && prev<=4);
+    analog.v=2.551f;assert(step(0)<=prev+4);
     analog.v=.83f;assert(step(0)==0);
-    analog.v=3.54f;assert(step(0)==3200);
-    analog.v=4.2f;assert(step(0)==4000);
-    analog.v=4.21f;assert(step(0)==0 && !v._ready);
+    analog.v=4.2f;
+    prev=0;
+    for(int i=1;i<200;i++){
+        int d=step(0);
+        assert(d>0 && d<=prev+4 && v._target_rpm<=i*7.51f);
+        prev=d;
+    }
+    assert(step(0)==0 && !v._ready && v._stall_trip);
+    for(int i=0;i<50;i++)assert(step(0)==0 && !v._ready);
+    ready();assert(!v._stall_trip);
+    analog.v=4.2f;
+    for(int i=0;i<700;i++)step(100,i%5==0?3:0);
+    assert(v._target_rpm==5000);
+    analog.v=2.55f;assert(step(2550)==0);
+    analog.v=.83f;assert(step(0)==0);
+    analog.v=1.725f;
+    for(int i=0;i<40;i++)step(0);
+    float sum=v._speed.integral();
+    for(int i=0;i<4;i++)step(0,0);
+    assert(v._speed.integral()==sum);
+    for(int i=0;i<7;i++)step(0,0);
+    assert(bus.last_da==0 && !v._ready);
     pins.f=false; pins.r=true;
     ready();analog.v=1.725f;
-    for(int i=1;i<=100;i++)assert(step(0)==-(i*3/2));
-    puts("PASS 0.9 V, latest/average, immediate STOP, zero recovery, 5..25 A/s, 50% boundary, instant above half, reverse");
-    puts("Reverse motion, timeout, fault, scheduler delay, rear TX failure, output inhibit passed");
+    for(int i=0;i<50;i++)assert(step(0)<0);
+    assert(step(11)==0 && !v._ready);
+    ready();analog.v=1.725f;
+    v._speed_p.v=NAN;assert(step(0)==0 && !v._ready);
+    puts("PASS voltage, zero, 50%, full pedal, 5000 RPM, stall, re-arm, stale speed, reverse, invalid gain");
 }
