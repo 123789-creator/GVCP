@@ -117,7 +117,7 @@ GCS &gcs(){static GCS g;return g;}
 int main(int argc,char**) {
     using namespace AP_HAL;
     GVCP &v=rover.g2.gvcp;
-    v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.49f;
+    v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.39f;
     v._iq_max.v=10; v._rpm_max.v=1000;
     v.init();
     // Run once per missing address. Each bit represents one CAN status frame.
@@ -148,17 +148,17 @@ int main(int argc,char**) {
         assert(step(15,true)==0 && v._ready);
     };
     zero();
-    analog.v=.5f+.30f*(4.49f-.5f);
-    for(int i=1;i<=18;i++)assert(step(15,true)==std::min(30,i*170/100));
+    analog.v=.5f+.30f*(4.39f-.5f);
+    // 1.697 V is already above the fixed 1.5 V crossover.
     assert(step(15,true)==30);
-    analog.v=4.49f;
+    analog.v=4.39f;
     assert(step(15,true)==100);
-    analog.v=4.49f; assert(step(15,true)==100);
+    analog.v=4.39f; assert(step(15,true)==100);
     for(int i=0;i<20;i++)assert(step(single,true)==100);
     assert(step(single,true)==0 && !v._ready);
     for(int i=0;i<60;i++)assert(step(15,true)==0 && !v._ready);
     zero();
-    analog.v=4.49f; assert(step(15,true)==100);
+    analog.v=4.39f; assert(step(15,true)==100);
     assert(step(15,true,2)==0 && !v._ready);
     AP_Arming_Rover a;
     auto cycle=[&](int mask=15,int fault=0) {

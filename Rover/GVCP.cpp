@@ -8,6 +8,15 @@
 
 extern const AP_HAL::HAL &hal;
 
+static constexpr float pedal_high_v = 4.4f;
+static constexpr float slew_end_v = 1.5f;
+
+static float pedal_deadband_v(float low, float high)
+{
+    // Round the 2% boundary to microvolts so 0.966 V stays idle.
+    return float(uint32_t((low + 0.02f * (high - low)) * 1.0e6f + 0.5f)) / 1.0e6f;
+}
+
 const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Param: ENABLE
     // @DisplayName: Enable local manual vehicle control
@@ -77,7 +86,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL RELOCK, Iq, NO RPM LIMIT");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL 4.4V guard, 1.5V ramp, no RPM limit");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -93,7 +102,7 @@ bool GVCP::calibrated() const
 bool GVCP::boot_idle() const
 {
     return _inputs_ready && _throttle_source != nullptr && calibrated() &&
-           isfinite(_voltage) && _voltage >= 0.0f && _voltage < _thr_min.get();
+           !_pedal_high && isfinite(_voltage) && _voltage >= 0.0f && _voltage < _thr_min.get();
 }
 
 void GVCP::read_inputs(uint32_t now)
@@ -119,20 +128,21 @@ void GVCP::read_inputs(uint32_t now)
     if (_throttle_source != nullptr) {
         _voltage = _throttle_source->voltage_average();
     }
+    // Full travel is calibrated independently of the fixed wiring guard.
+    // A valid-looking signal from a floating ground remains undetectable.
+    const float latest = _pedal_iq && _throttle_source != nullptr ? _throttle_source->voltage_latest() : _voltage;
+    _pedal_high = _pedal_iq && (latest > pedal_high_v || _voltage > pedal_high_v);
     _throttle_valid = _inputs_ready && calibrated() && isfinite(_voltage) &&
-                      _voltage >= _thr_min - 0.15f && _voltage <= _thr_max + 0.15f;
-    if (_pedal_iq && _throttle_valid) {
-        // A lifted sensor ground may drive the signal high. A plausible
-        // in-range fault cannot be distinguished with just this one ADC.
-        // Reject over-full readings before clamping, including short peaks
-        // visible in the latest sample but masked by the average.
-        const float latest = _throttle_source->voltage_latest();
-        _throttle_valid = isfinite(latest) && latest >= _thr_min.get() - 0.15f &&
-                          latest <= _thr_max.get() && _voltage <= _thr_max.get();
+                      _voltage >= _thr_min - 0.15f;
+    if (_pedal_iq) {
+        _throttle_valid = _throttle_valid && !_pedal_high && isfinite(latest) &&
+                          latest >= _thr_min.get() - 0.15f;
+    } else {
+        _throttle_valid = _throttle_valid && _voltage <= _thr_max + 0.15f;
     }
     _throttle = _throttle_valid ?
                 constrain_float((_voltage - _thr_min) / (_thr_max - _thr_min), 0, 1) : 0;
-    if (_throttle <= 0.02f) {
+    if (_throttle_valid && (_pedal_iq ? _voltage <= pedal_deadband_v(_thr_min.get(), _thr_max.get()) : _throttle <= 0.02f)) {
         _throttle = 0;
     }
 }
@@ -237,6 +247,9 @@ const char *GVCP::prearm_error() const
     if (_gear == Gear::Invalid) {
         return "F/R conflict or unstable";
     }
+    if (_pedal_high) {
+        return "pedal >4.4V: check GND";
+    }
     if (!_prearm_phase || !boot_idle()) {
         return "need 0 <= pedal < THR_MIN";
     }
@@ -319,13 +332,15 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     const uint32_t request_dA = _ready && in_gear ?
         uint32_t(_throttle * _iq_max.get() * 10.0f) : 0U;
     const uint32_t requested_mA = request_dA * 100U;
-    const float half_v = 0.5f * (_thr_min.get() + _thr_max.get());
-    if (_voltage > half_v || requested_mA <= _iq_mA) {
-        // Above half pedal even a step from rest follows the linear target.
+    if (_voltage > slew_end_v || requested_mA <= _iq_mA) {
+        // Above 1.5 V follow the calibrated linear target, even from rest.
         _iq_mA = requested_mA;
     } else {
-        // 5..25 A/s, linear in calibrated pedal travel up to half pedal.
-        const uint32_t rise_mA_s = uint32_t(5000.0f + 40000.0f * _throttle);
+        // Keep the calibrated 2% deadband (0.966 V at 0.9..4.2 V).
+        const float start_v = pedal_deadband_v(_thr_min.get(), _thr_max.get());
+        const float fraction = start_v < slew_end_v ?
+            constrain_float((_voltage - start_v) / (slew_end_v - start_v), 0, 1) : 0;
+        const uint32_t rise_mA_s = uint32_t(5000.0f + 20000.0f * fraction);
         const uint32_t next_mA = _iq_mA + rise_mA_s * elapsed / 1000U;
         _iq_mA = requested_mA < next_mA ? requested_mA : next_mA;
     }
@@ -428,6 +443,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
     if (_pedal_iq) {
+        gcs().send_named_float("GV_THR_HI", _pedal_high ? 1.0f : 0.0f);
         gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);
         gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
     }
