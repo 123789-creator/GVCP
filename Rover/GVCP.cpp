@@ -98,7 +98,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL S-curve, 4.3V guard, no RPM limit");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: Smooth43 JUMP, no RPM limit");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -114,6 +114,7 @@ bool GVCP::calibrated() const
 bool GVCP::boot_idle() const
 {
     return _inputs_ready && _throttle_source != nullptr && calibrated() &&
+           (!pedal_trip() || (_throttle_valid && _latest_idle)) &&
            !_pedal_high && isfinite(_voltage) && _voltage >= 0.0f && _voltage < _thr_min.get();
 }
 
@@ -151,6 +152,22 @@ void GVCP::read_inputs(uint32_t now)
                           latest >= _thr_min.get() - 0.15f;
     } else {
         _throttle_valid = _throttle_valid && _voltage <= _thr_max + 0.15f;
+    }
+    if (_pedal_iq) {
+        _latest_idle = _throttle_valid && latest <= pedal_deadband_v(_thr_min.get(), _thr_max.get());
+        if (_throttle_valid || (_pedal_high && isfinite(latest) && isfinite(_voltage))) {
+            // Also latch a rapid step across the absolute overvoltage limit.
+            const uint8_t hit = _jump.sample(now, constrain_float(_voltage, 0, 6.6f),
+                                              constrain_float(latest, 0, 6.6f));
+            // Track the released baseline throughout the zero-hold check.
+            // A bad input already forces STOP through the voltage guard.
+            if (hit && _ready && !pedal_trip()) {
+                _trip_window = hit;
+                stop();
+            }
+        } else {
+            _jump.clear();
+        }
     }
     _throttle = _throttle_valid ?
                 constrain_float((_voltage - _thr_min) / (_thr_max - _thr_min), 0, 1) : 0;
@@ -273,6 +290,9 @@ const char *GVCP::prearm_error() const
     if (_pedal_high) {
         return "pedal >4.3V: check GND";
     }
+    if (pedal_trip() && !boot_idle()) {
+        return "pedal jump: check wiring, release pedal";
+    }
     if (!_prearm_phase || !boot_idle()) {
         return "need 0 <= pedal < THR_MIN";
     }
@@ -334,7 +354,7 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     if (_throttle_valid && is_zero(_throttle) && _can.pair_stopped()) {
         _stall = false;
     }
-    if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid || _stall ||
+    if (pedal_trip() || !manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid || _stall ||
         _gear == Gear::Invalid || !_can.pair_healthy() ||
         (in_gear && (front * direction < -10 || rear * direction < -10))) {
         stop();
@@ -342,7 +362,7 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         // Confirm a valid released input after output permission and interruptions.
         // Once driving, lifting and reapplying the pedal while coasting is allowed.
         _ready = false;
-        if (!is_zero(_throttle) || !_can.pair_stopped()) {
+        if (!is_zero(_throttle) || !_latest_idle || !_can.pair_stopped()) {
             stop();
         } else if (!_zero_timing) {
             _zero_timing = true;
@@ -495,6 +515,7 @@ void GVCP::report(uint32_t now)
     }
     if (_pedal_iq) {
         gcs().send_named_float("GV_STALL", _stall ? 1.0f : 0.0f);
+        gcs().send_named_float("GV_JUMP", float(_trip_window));
         gcs().send_named_float("GV_THR_HI", _pedal_high ? 1.0f : 0.0f);
         gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);
         gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
@@ -502,7 +523,7 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_VOLT", _voltage);
     gcs().send_named_float("GV_THR", _throttle * 100);
     gcs().send_named_float("GV_GEAR", float(uint8_t(_gear)));
-    gcs().send_named_float("GV_VALID", _throttle_valid ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_VALID", (_throttle_valid && !pedal_trip()) ? 1.0f : 0.0f);
     gcs().send_named_float("GV_IQ_REQ", _target_current);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     gcs().send_named_float("GV_RPM_REQ", _target_rpm);

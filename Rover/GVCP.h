@@ -3,6 +3,7 @@
 #include <AP_HAL/AP_HAL.h>
 #include "BenchPermit.h"
 #include "GVIqRamp.h"
+#include "GVPedalJump.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
 
@@ -18,6 +19,8 @@ public:
     bool can_arm() const { return prearm_error() == nullptr; }
     bool owns_driver(uint8_t index) const;
     void stop();
+    bool pedal_trip() const { return _trip_window != 0; }
+    void manual_arm_completed() { _trip_window = 0; _jump.clear(); }
     bool button_preview(float motor, float type, float percent, float seconds);
 
     uint16_t blocks() const;
@@ -60,6 +63,9 @@ private:
     bool _inputs_ready = false;
     bool _throttle_valid = false;
     bool _pedal_high = false;
+    bool _latest_idle = false;
+    GVPedalJump _jump;
+    uint8_t _trip_window = 0;
     bool _ready = false;
     bool _zero_timing = false;
     AP_HAL::AnalogSource *_throttle_source = nullptr;

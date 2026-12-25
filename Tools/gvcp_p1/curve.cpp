@@ -148,11 +148,19 @@ int main(int argc,char**) {
         for(int i=0;i<30;i++)assert(step(15,true)==0 && !v._ready);
         assert(step(15,true)==0 && v._ready);
     };
+    auto ramp_to=[&](float goal){
+        const float from=analog.v;
+        for(int i=1;i<=20;i++){
+            analog.v=i==20?goal:from+(goal-from)*float(i)/20.f;
+            step(15,true);
+            assert(!v.pedal_trip());
+        }
+    };
     zero();
-    analog.v=.5f+.30f*(4.29f-.5f);
+    ramp_to(.5f+.30f*(4.29f-.5f));
     for(int i=0;i<40;i++)step(15,true);
     assert(step(15,true)==30);
-    analog.v=4.29f;
+    ramp_to(4.29f);
     for(int i=0;i<50;i++)step(15,true);
     assert(step(15,true)==100);
     analog.v=4.29f; assert(step(15,true)==100);
@@ -160,7 +168,7 @@ int main(int argc,char**) {
     assert(step(single,true)==0 && !v._ready);
     for(int i=0;i<60;i++)assert(step(15,true)==0 && !v._ready);
     zero();
-    analog.v=4.29f; for(int i=0;i<60;i++)step(15,true);
+    ramp_to(4.29f); for(int i=0;i<60;i++)step(15,true);
     assert(bus.last_da==100);
     assert(step(15,true,2)==0 && !v._ready);
     AP_Arming_Rover a;
@@ -192,5 +200,23 @@ int main(int argc,char**) {
     a.gvcp_cancel_restart();
     for(int i=0;i<350;i++)cycle();
     assert(!a.armed && v.can_arm());
+    assert(a.arm(AP_Arming_Rover::Method::MAVLINK,true));
+    for(int i=0;i<40;i++)cycle();
+    assert(v._ready);
+    analog.v=4.17f;cycle();
+    assert(!a.armed && !v._ready && v.pedal_trip() && bus.last_da==0);
+    analog.v=0;for(int i=0;i<200;i++)cycle();
+    assert(!a.armed && !v.can_arm());
+    analog.v=.49f;
+    for(int i=0;i<300;i++)cycle();
+    assert(!a.armed && v.can_arm() && v.pedal_trip());
+    assert(!a.arm(AP_Arming_Rover::Method::GVCP_LOCAL,true));
+    a.permit=false;
+    assert(!a.arm(AP_Arming_Rover::Method::MAVLINK,true) && v.pedal_trip());
+    a.permit=true;
+    assert(a.arm(AP_Arming_Rover::Method::MAVLINK,true) && !v.pedal_trip());
+    for(int i=0;i<40;i++)cycle();
+    assert(v._ready);
+    puts("PASS pedal jump disarm, no auto retry, zero checks and deliberate MAVLink rearm");
     puts("PASS loss, fault, full prearm retry and manual cancellation");
 }

@@ -6,16 +6,18 @@ struct {
     int *control_mode=&mode_manual;
 } rover;
 struct AP_Arming_Rover {
-    enum class Method { GVCP_LOCAL };
+    enum class Method { GVCP_LOCAL, MAVLINK };
     bool armed=false;
     bool permit=true;
     void gvcp_monitor();
     void gvcp_startup();
     #include "request.inc"
-    bool arm(Method,bool checks) {
+    bool arm(Method method,bool checks) {
         assert(checks);
+        #include "jump_check.inc"
         if (!permit) return false;
         armed=true;
+        #include "jump_clear.inc"
         gvcp_cancel_restart();
         return true;
     }
