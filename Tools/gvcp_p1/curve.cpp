@@ -149,7 +149,7 @@ int main(int argc,char**) {
     };
     zero();
     analog.v=.5f+.30f*(4.49f-.5f);
-    for(int i=1;i<=18;i++)assert(step(15,true)==std::min(30,i*170/100));
+    // 1.697 V is already above the fixed 1.5 V crossover.
     assert(step(15,true)==30);
     analog.v=4.49f;
     assert(step(15,true)==100);

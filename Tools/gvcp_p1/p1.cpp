@@ -172,7 +172,7 @@ int main() {
         analog.v=0.8f;
         for(int i=0;i<45;i++) assert(step(0)==0);
         analog.v=2.8f;
-        for(int i=1;i<=20;i++)assert(step(0)==i*5/2);
+        assert(step(0)==50);
     };
     start();
     for(int i=1;i<=1000;i++) assert(step(500,i%5?0:3)==50);
@@ -196,37 +196,52 @@ int main() {
         for(int i=0;i<40;i++)assert(step(0)==0);
         assert(v._ready);
     };
-    for(float bad:{.1f,4.21f,5.f,NAN,INFINITY}){
+    const float above = nextafterf(4.5f, INFINITY);
+    analog.override_latest=true;analog.latest=above;
+    for(int i=0;i<40;i++)assert(!boot(.83f));
+    assert(v._pedal_high);
+    for(float bad:{.1f,above,4.501f,5.f,NAN,INFINITY}){
         ready();
-        analog.v=.96f;assert(step(0)==0);
-        analog.v=1.725f; // 25% pedal, 15 A/s
+        analog.v=.966f; assert(step(0)==0 && v._throttle==0);
+        analog.v=1.5f;
         assert(step(0,3,0,7)==1);
-        assert(step(0,3,0,13)==3);
+        assert(step(0,3,0,13)==5);
         for(int i=0;i<100;i++)step(0);
-        assert(bus.last_da==153);
+        assert(bus.last_da==255);
         analog.v=1.f;assert(step(0)==121);
         analog.v=.83f;assert(step(0)==0);
         analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
         analog.latest=bad;analog.override_latest=true;
         assert(step(0)==0 && !v._throttle_valid && !v._ready && v._iq_mA==0);
+        assert(v._pedal_high==(bad>4.5f));
         analog.override_latest=false;
         for(int i=0;i<40;i++)assert(step(0)==0 && !v._ready);
         ready();
-        analog.v=1.f;assert(step(0)==0);assert(step(0)==1);
+        analog.v=4.5f;assert(step(0)==4000);
         analog.latest=1.f;analog.override_latest=true;analog.v=bad;
         assert(step(0)==0 && !v._ready && v._iq_mA==0);
     }
     ready();
-    analog.v=2.55f; // 50%, 25 A/s
-    assert(step(0)==2);assert(step(0)==5);
-    analog.v=2.551f;assert(step(0)==2001);
+    analog.v=.967f;assert(step(0)==0 && v._iq_mA==50);
     analog.v=.83f;assert(step(0)==0);
-    analog.v=3.54f;assert(step(0)==3200);
-    analog.v=4.2f;assert(step(0)==4000);
-    analog.v=4.21f;assert(step(0)==0 && !v._ready);
+    analog.v=1.5f;assert(step(0)==2);assert(step(0)==5);
+    analog.v=nextafterf(1.5f,INFINITY);assert(step(0)==727);
+    analog.v=.83f;assert(step(0)==0);
+    analog.v=1.501f;assert(step(0)==728);
+    analog.v=2.55f;assert(step(0)==2000);
+    for(float x:{4.2f,4.21f,4.4f,4.5f}){
+        analog.v=x; assert(step(0)==4000 && !v._pedal_high);
+    }
+    analog.v=above;assert(step(0)==0 && !v._ready);
+    v._thr_max.v=4.5f; ready();
+    analog.v=2.7f;assert(step(0)==2000);
+    analog.v=4.5f;assert(step(0)==4000);
+    analog.v=above;assert(step(0)==0 && !v._ready);
     pins.f=false; pins.r=true;
-    ready();analog.v=1.725f;
-    for(int i=1;i<=100;i++)assert(step(0)==-(i*3/2));
-    puts("PASS 0.9 V, latest/average, immediate STOP, zero recovery, 5..25 A/s, 50% boundary, instant above half, reverse");
+    v._thr_max.v=4.2f;ready();analog.v=1.5f;
+    for(int i=1;i<=100;i++)assert(step(0)==-(i*5/2));
+    analog.v=1.501f;assert(step(0)==-728);
+    analog.v=4.501f;assert(step(0)==0 && !v._ready);
+    puts("PASS 0.966/1.5/4.5 V boundaries, THR_MAX, latest/average, dual STOP, recovery, reverse");
     puts("Reverse motion, timeout, fault, scheduler delay, rear TX failure, output inhibit passed");
 }

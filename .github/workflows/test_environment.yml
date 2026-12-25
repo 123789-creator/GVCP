@@ -4,7 +4,7 @@ on:
     - cron: '0 0 * * 6'  # every saturday at midnight
   workflow_dispatch:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224', 'bench/p1-guard45-ramp15-1225']
     paths:
       - '.github/workflows/test_environment.yml'
       - 'Tools/environment_install/**'

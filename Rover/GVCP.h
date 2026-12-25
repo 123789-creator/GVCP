@@ -56,6 +56,7 @@ private:
     void update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled);
     bool _inputs_ready = false;
     bool _throttle_valid = false;
+    bool _pedal_high = false;
     bool _ready = false;
     bool _zero_timing = false;
     AP_HAL::AnalogSource *_throttle_source = nullptr;
