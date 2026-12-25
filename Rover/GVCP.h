@@ -2,6 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchPermit.h"
+#include "GVIqRamp.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
 
@@ -37,6 +38,8 @@ private:
     AP_Float _thr_min;
     AP_Float _thr_max;
     AP_Float _iq_max;
+    AP_Float _iq_start;
+    AP_Float _iq_rise;
     AP_Int16 _rpm_max;
 
     uint32_t _button_ms = 0;
@@ -69,7 +72,13 @@ private:
     float _throttle = 0;
     float _target_rpm = 0;
     float _target_current = 0;
-    uint32_t _iq_mA = 0; // Unsigned magnitude. Keep sub-0.1 A increments.
+    GVIqRamp _ramp;
+    uint32_t _no_motion_ms = 0;
+    uint32_t _fade_ms = 0;
+    uint16_t _fade_dA = 0;
+    bool _moving = false;
+    bool _stall = false;
+    void reset_ramp();
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     bool _stop_queued = false;
     AP_MX_CAN _can;

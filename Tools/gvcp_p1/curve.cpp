@@ -119,6 +119,7 @@ int main(int argc,char**) {
     GVCP &v=rover.g2.gvcp;
     v._enable.v=2; v._thr_min.v=0.5f; v._thr_max.v=4.39f;
     v._iq_max.v=10; v._rpm_max.v=1000;
+    v._iq_rise.v=40; v._iq_start.v=0;
     v.init();
     // Run once per missing address. Each bit represents one CAN status frame.
     const int single = argc==1 ? 3 : 12;
@@ -149,16 +150,18 @@ int main(int argc,char**) {
     };
     zero();
     analog.v=.5f+.30f*(4.39f-.5f);
-    // 1.697 V is already above the fixed 1.5 V crossover.
+    for(int i=0;i<40;i++)step(15,true);
     assert(step(15,true)==30);
     analog.v=4.39f;
+    for(int i=0;i<50;i++)step(15,true);
     assert(step(15,true)==100);
     analog.v=4.39f; assert(step(15,true)==100);
     for(int i=0;i<20;i++)assert(step(single,true)==100);
     assert(step(single,true)==0 && !v._ready);
     for(int i=0;i<60;i++)assert(step(15,true)==0 && !v._ready);
     zero();
-    analog.v=4.39f; assert(step(15,true)==100);
+    analog.v=4.39f; for(int i=0;i<60;i++)step(15,true);
+    assert(bus.last_da==100);
     assert(step(15,true,2)==0 && !v._ready);
     AP_Arming_Rover a;
     auto cycle=[&](int mask=15,int fault=0) {

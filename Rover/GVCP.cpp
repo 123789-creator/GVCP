@@ -9,7 +9,6 @@
 extern const AP_HAL::HAL &hal;
 
 static constexpr float pedal_high_v = 4.4f;
-static constexpr float slew_end_v = 1.5f;
 
 static float pedal_deadband_v(float low, float high)
 {
@@ -53,6 +52,19 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Range: 0 5000
     AP_GROUPINFO("RPM_MAX", 6, GVCP, _rpm_max, 1000),
 
+    // @Param: IQ_RISE
+    // @DisplayName: Peak current rise per motor
+    // @Description: Full range S-curve, amperes per second. No bypass.
+    // @Range: 1 100
+    AP_GROUPINFO("IQ_RISE", 11, GVCP, _iq_rise, 40.0f),
+
+    // @Param: IQ_START
+    // @DisplayName: Optional breakaway current
+    // @Description: Minimum launch target before motion. Zero disables assist. Calibrate on an isolated rig.
+    // @Units: A
+    // @Range: 0 400
+    AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
+
     AP_GROUPEND
 };
 
@@ -86,7 +98,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL 4.4V guard, 1.5V ramp, no RPM limit");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL S-curve, 4.4V guard, no RPM limit");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -147,11 +159,20 @@ void GVCP::read_inputs(uint32_t now)
     }
 }
 
+void GVCP::reset_ramp()
+{
+    _ramp.reset();
+    _target_current = 0;
+    _no_motion_ms = 0;
+    _moving = false;
+    _fade_ms = 0;
+    _fade_dA = 0;
+}
+
 void GVCP::stop()
 {
     _target_rpm = 0;
-    _target_current = 0;
-    _iq_mA = 0;
+    reset_ramp();
     _ready = false;
     _zero_timing = false;
     _zero_confirmed = false;
@@ -187,7 +208,9 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 
 bool GVCP::iq_limits_valid() const
 {
-    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400;
+    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400 &&
+           isfinite(_iq_start.get()) && _iq_start >= 0 && _iq_start.get() <= _iq_max.get() &&
+           isfinite(_iq_rise.get()) && _iq_rise >= 1 && _iq_rise <= 100;
 }
 
 bool GVCP::owns_driver(uint8_t index) const
@@ -239,7 +262,7 @@ const char *GVCP::prearm_error() const
         return "check THR_MIN and THR_MAX";
     }
     if (!iq_limits_valid()) {
-        return "invalid IQ_MAX";
+        return "invalid IQ_MAX, IQ_RISE or IQ_START";
     }
     if (AP_HAL::millis() - _last_iq_ms > 50) {
         return "pedal task stale";
@@ -308,7 +331,10 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     const float rear = _can.motor(1).rpm;
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
     const int8_t direction = _gear == Gear::Reverse ? -1 : 1;
-    if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid ||
+    if (_throttle_valid && is_zero(_throttle) && _can.pair_stopped()) {
+        _stall = false;
+    }
+    if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid || _stall ||
         _gear == Gear::Invalid || !_can.pair_healthy() ||
         (in_gear && (front * direction < -10 || rear * direction < -10))) {
         stop();
@@ -327,24 +353,49 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
         }
     }
 
-    // Keep the linear target and its original 0.1 A truncation. Rate-limit
-    // magnitude only on increases. Gear changes and all stops clear _iq_mA.
-    const uint32_t request_dA = _ready && in_gear ?
-        uint32_t(_throttle * _iq_max.get() * 10.0f) : 0U;
-    const uint32_t requested_mA = request_dA * 100U;
-    if (_voltage > slew_end_v || requested_mA <= _iq_mA) {
-        // Above 1.5 V follow the calibrated linear target, even from rest.
-        _iq_mA = requested_mA;
+    int16_t da = 0;
+    if (!_ready || !in_gear || is_zero(_throttle)) {
+        reset_ramp();
     } else {
-        // Keep the calibrated 2% deadband (0.966 V at 0.9..4.2 V).
-        const float start_v = pedal_deadband_v(_thr_min.get(), _thr_max.get());
-        const float fraction = start_v < slew_end_v ?
-            constrain_float((_voltage - start_v) / (slew_end_v - start_v), 0, 1) : 0;
-        const uint32_t rise_mA_s = uint32_t(5000.0f + 20000.0f * fraction);
-        const uint32_t next_mA = _iq_mA + rise_mA_s * elapsed / 1000U;
-        _iq_mA = requested_mA < next_mA ? requested_mA : next_mA;
+        const float f = front * direction;
+        const float r = rear * direction;
+        const uint16_t normal = uint16_t(_throttle * _iq_max.get() * 10.0f);
+        uint16_t demand = normal;
+        if (!_moving && (f > 10.0f || r > 10.0f)) {
+            // Never introduce a boost when the pedal is reapplied while coasting.
+            _moving = true;
+            _fade_dA = uint16_t(fabsf(_target_current) * 10.0f + 0.5f);
+            const uint16_t assist = uint16_t(_iq_start.get() * 10.0f);
+            if (_fade_dA > assist) {
+                _fade_dA = assist;
+            }
+        }
+        if (!_moving) {
+            const uint16_t floor_dA = uint16_t(_iq_start.get() * 10.0f);
+            if (floor_dA > demand) {
+                demand = floor_dA;
+            }
+        } else if (_fade_ms < 500U) {
+            _fade_ms += elapsed;
+            if (_fade_ms < 500U && _fade_dA > normal) {
+                demand += uint16_t(uint32_t(_fade_dA - normal) * (500U - _fade_ms) / 500U);
+            }
+        }
+        const uint16_t max_dA = uint16_t(_iq_max.get() * 10.0f);
+        da = direction * int16_t(_ramp.step(demand > max_dA ? max_dA : demand,
+                                             elapsed, _iq_rise.get()));
+        if (da != 0 && (f <= 10.0f || r <= 10.0f)) {
+            _no_motion_ms += elapsed;
+            if (_no_motion_ms >= 2000U) {
+                _stall = true;
+                stop();
+                da = 0;
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: no motion, release pedal");
+            }
+        } else {
+            _no_motion_ms = 0;
+        }
     }
-    const int16_t da = int16_t(direction * int16_t(_iq_mA / 100U));
     _target_current = da * 0.1f;
     _stop_queued = false;
     if (da != 0 && _can.send_iq_pair(da)) {
@@ -443,6 +494,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
     if (_pedal_iq) {
+        gcs().send_named_float("GV_STALL", _stall ? 1.0f : 0.0f);
         gcs().send_named_float("GV_THR_HI", _pedal_high ? 1.0f : 0.0f);
         gcs().send_named_float("GV_LTMIN", boot_idle() ? 1.0f : 0.0f);
         gcs().send_named_float("GV_ARM_OK", can_arm() ? 1.0f : 0.0f);
