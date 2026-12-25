@@ -8,7 +8,7 @@
 
 extern const AP_HAL::HAL &hal;
 
-static constexpr float pedal_high_v = 4.4f;
+static constexpr float pedal_high_v = 4.3f;
 
 static float pedal_deadband_v(float low, float high)
 {
@@ -98,7 +98,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL S-curve, 4.4V guard, no RPM limit");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: DUAL S-curve, 4.3V guard, no RPM limit");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -271,7 +271,7 @@ const char *GVCP::prearm_error() const
         return "F/R conflict or unstable";
     }
     if (_pedal_high) {
-        return "pedal >4.4V: check GND";
+        return "pedal >4.3V: check GND";
     }
     if (!_prearm_phase || !boot_idle()) {
         return "need 0 <= pedal < THR_MIN";

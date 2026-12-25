@@ -2,7 +2,7 @@ name: test ap_periph
 
 on: 
   push:
-    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224', 'bench/p1-guard44-ramp15-1225', 'bench/p1-guard44-smooth-1225']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224', 'bench/p1-guard44-ramp15-1225', 'bench/p1-guard44-smooth-1225', 'bench/p1-smooth43-1225']
     paths-ignore:
       # remove other vehicles than copter
       - 'AntennaTracker/**'

@@ -138,7 +138,7 @@ int main() {
         assert(!v._ready && v._target_current==0);
         return v.can_arm();
     };
-    for(float x:{-0.1f,NAN,INFINITY,0.8f,0.801f,0.85f,4.4f}){
+    for(float x:{-0.1f,NAN,INFINITY,0.8f,0.801f,0.85f,4.3f}){
         for(int i=0;i<50;i++)assert(!boot(x));
     }
     for(float x:{0.f,0.1f,0.5f,0.65f,0.79f,nextafterf(0.8f,0.0f)}){
@@ -198,11 +198,11 @@ int main() {
         for(int i=0;i<40;i++)assert(step(0)==0);
         assert(v._ready);
     };
-    const float above = nextafterf(4.4f, INFINITY);
+    const float above = nextafterf(4.3f, INFINITY);
     analog.override_latest=true;analog.latest=above;
     for(int i=0;i<40;i++)assert(!boot(.83f));
     assert(v._pedal_high);
-    for(float bad:{.1f,above,4.401f,5.f,NAN,INFINITY}){
+    for(float bad:{.1f,above,4.301f,5.f,NAN,INFINITY}){
         ready();
         analog.v=.966f; assert(step(0)==0 && v._throttle==0);
         analog.v=1.5f;
@@ -215,16 +215,39 @@ int main() {
         assert(bus.last_da>0);
         analog.latest=bad;analog.override_latest=true;
         assert(step(0)==0 && !v._throttle_valid && !v._ready && v._target_current==0);
-        assert(v._pedal_high==(bad>4.4f));
+        assert(v._pedal_high==(bad>4.3f));
         analog.override_latest=false;
         for(int i=0;i<40;i++)assert(step(0)==0 && !v._ready);
         ready();
-        analog.v=4.4f;for(int i=0;i<30;i++)step(0);
+        analog.v=4.3f;for(int i=0;i<30;i++)step(0);
         assert(bus.last_da>0 && !v._pedal_high);
         analog.latest=1.f;analog.override_latest=true;analog.v=bad;
         assert(step(0)==0 && !v._ready && v._target_current==0);
     }
-    for(int mv=967;mv<=4400;mv++){
+    // Both ADC paths independently trip above 4.3 V; equality is allowed.
+    // The mock checks both destination IDs, matching Iq, and RUN clear on STOP.
+    for (bool latest_only : {false,true}) {
+        ready();
+        analog.v=4.3f;
+        for(int i=0;i<50;i++)step(100);
+        assert(bus.last_da>0 && v._ready && !v._pedal_high);
+        analog.override_latest=true;
+        analog.latest=latest_only ? above : 1.2f;
+        analog.v=latest_only ? 1.2f : above;
+        const unsigned before=bus.sent;
+        assert(step(100)==0 && bus.sent==before+2);
+        assert(!v._ready && !v._throttle_valid && v._pedal_high && v._target_current==0);
+        analog.override_latest=false;
+        analog.v=4.2f;
+        for(int i=0;i<60;i++)assert(step(0)==0 && !v._ready);
+        analog.v=.83f;
+        for(int i=0;i<30;i++)assert(step(0)==0 && !v._ready);
+        assert(step(0)==0 && v._ready);
+        analog.v=4.17f;
+        assert(step(0)==0 && v._throttle_valid && !v._pedal_high);
+    }
+    puts("PASS 4.300 V accepted, above 4.300 V dual STOP, held pedal blocked, 300 ms recovery");
+    for(int mv=967;mv<=4300;mv++){
         ready();
         analog.v=mv/1000.f;
         assert(step(0)==0);
@@ -239,10 +262,10 @@ int main() {
         assert(prev>0);
         analog.v=.83f;assert(step(100)==0);
     }
-    puts("PASS 3434 pedal steps at 1 mV spacing: monotone, 0.4 A/10ms max, final target, immediate zero");
+    puts("PASS 3334 pedal steps at 1 mV spacing: monotone, 0.4 A/10ms max, final target, immediate zero");
     ready();
     int prev=0;
-    for(int mv=966;mv<=4400;mv+=5){
+    for(int mv=966;mv<=4300;mv+=5){
         analog.v=mv/1000.f;
         const int d=step(100);assert(d>=prev && d<=prev+4);prev=d;
     }
@@ -272,9 +295,9 @@ int main() {
     }
     assert(prev==-727);
     analog.v=1.501f;assert(step(-100)==-727);
-    analog.v=4.401f;assert(step(0)==0 && !v._ready);
+    analog.v=4.301f;assert(step(0)==0 && !v._ready);
     ready();analog.v=4.2f;
     v._iq_rise.v=NAN;assert(step(0)==0 && !v._ready);
     v._iq_rise.v=40;v._iq_start.v=401;assert(step(0)==0 && !v._ready);
-    puts("PASS 4.4 V guard, stall latch, assist fade, no boost while coasting, reverse, invalid parameters");
+    puts("PASS 4.3 V guard, stall latch, assist fade, no boost while coasting, reverse, invalid parameters");
 }
