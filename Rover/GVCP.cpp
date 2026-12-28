@@ -82,7 +82,7 @@ void GVCP::init()
     if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can) || !_can.attached()) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN1 driver and protocol 15");
     }
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN CAN1 RX ONLY");
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN CAN1 250K RX ONLY");
     return;
 #endif
     _enabled = _enable != 0;

@@ -138,6 +138,18 @@ void AP_CANManager::init()
     _slcan_interface.reset_params();
 #endif
 
+#if defined(HAL_GVCP_GREEN_RX_250K)
+    // Dedicated GreenControl RX image. Override saved K2 settings in RAM
+    // before allocating any interface. Never write these to parameter storage.
+    _interfaces[0]._driver_number.set(1);
+    _interfaces[0]._bitrate.set(250000);
+    _interfaces[0]._fdbitrate.set(0);
+    _drv_param[0]._driver_type.set(int8_t(AP_CAN::Protocol::MX_CAN));
+    for (uint8_t port = 1; port < HAL_NUM_CAN_IFACES; port++) {
+        _interfaces[port]._driver_number.set(0);
+    }
+#endif
+
     AP_CAN::Protocol drv_type[HAL_MAX_CAN_PROTOCOL_DRIVERS] = {};
     // loop through interfaces and allocate and initialise Iface,
     // Also allocate Driver objects, and add interfaces to them
@@ -684,4 +696,3 @@ AP_CANManager& AP::can()
 }
 
 #endif
-

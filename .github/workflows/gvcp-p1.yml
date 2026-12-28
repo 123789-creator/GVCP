@@ -39,14 +39,14 @@ jobs:
           python3 -c 'from pathlib import Path; import struct; b=Path("firmware/AP_Bootloader.bin").read_bytes(); a=Path("firmware/ardurover.bin").read_bytes(); assert 8 <= len(b) <= 0x20000; assert 8 <= len(a) <= 0x1e0000; assert 0x08000000 <= (struct.unpack_from("<I", b, 4)[0] & ~1) < 0x08020000; assert 0x08020000 <= (struct.unpack_from("<I", a, 4)[0] & ~1) < 0x08200000; print("Flash size and reset vector checks passed")'
           printf 'AP_Bootloader.bin: 0x08000000\nardurover.bin: 0x08020000\n' > firmware/flash-addresses.txt
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
-          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: GREEN CAN1 RX ONLY" in a'
+          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: GREEN CAN1 250K RX ONLY" in a'
           git rev-parse HEAD > firmware/source-commit.txt
-          echo 'P1 CAN1 GreenControl monitor only. No GVCP drive/STOP. Isolate motor power. Use APJ, board 2005. Back up parameters before changes. Reboot after settings. Do not apply to K2 firmware.' > firmware/README.txt
-          printf 'CAN_P1_DRIVER 1\nCAN_P1_BITRATE 500000\nCAN_D1_PROTOCOL 15\nCAN_P2_DRIVER 0\n' > firmware/GreenRX.param
+          echo 'P1 CAN1 GreenControl monitor only. No GVCP drive/STOP. Isolate motor power. Use APJ, board 2005. Back up parameters before changes. 250 kbps forced in RAM at boot. Parameter file for reference only. Do not apply to K2 firmware.' > firmware/README.txt
+          printf 'CAN_P1_DRIVER 1\nCAN_P1_BITRATE 250000\nCAN_D1_PROTOCOL 15\nCAN_P2_DRIVER 0\n' > firmware/GreenRX.param
           cd firmware
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: P1-Green-CAN1-RX
+          name: P1-Green-CAN1-RX-250K
           path: firmware/
           if-no-files-found: error
