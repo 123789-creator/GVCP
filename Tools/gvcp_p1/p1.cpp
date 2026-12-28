@@ -60,6 +60,8 @@ struct CANFrame {
     bool isCanFDFrame() const{return false;}
 };
 struct CANIface {
+    int iface=0;
+    int get_iface_num() const {return iface;}
     enum CanIOFlags { AbortOnError };
     std::deque<CANFrame> rx;
     bool off=false,full=false;
@@ -116,6 +118,43 @@ GCS &gcs(){static GCS g;return g;}
 int main() {
     using namespace AP_HAL;
     GVCP v;
+#ifdef GVCP_GREEN_RX
+    v._enable.v=2;
+    bus.iface=1;
+    assert(!v._can.add_interface(&bus));
+    bus.iface=0;
+    v.init();
+    assert(v.enabled() && !v.pedal_iq() && !v.can_arm());
+    tick=5000;
+    uint8_t a[]={2,3,0,0,0,0,0,255};
+    uint8_t b[]={0,0,0,0,0x87,0x13,0x12,0x2f};
+    uint8_t c[]={0x58,2,0xe7,3,1,89,0,0};
+    bus.rx.emplace_back(0x18ff11f0U,a,8);
+    bus.rx.emplace_back(0x98ff12f0U,b,7);
+    bus.rx.emplace_back(0x98ff13efU,c,8);
+    v.update(true,true);
+    auto &m=gcs().values;
+    assert(m.at("GC_MASK")==0);
+    for(int i=0;i<100;i++){
+        tick+=10;
+        bus.rx.emplace_back(0x98ff11f0U,a,8);
+        bus.rx.emplace_back(0x98ff12f0U,b,8);
+        bus.rx.emplace_back(0x98ff13f0U,c,8);
+        v.update(true,true);
+        a[7]++;
+    }
+    assert(m.at("GC_MASK")==7 && m.at("GC_LIVE")==1);
+    assert(m.at("GC_RPM")==50 && m.at("GC_NM")==-1);
+    assert(m.at("GC_V")==600 && m.at("GC_A")==-1 && m.at("GC_CODE")==89);
+    tick+=200; v.update(false,false);
+    assert(m.at("GC_MASK")==4 && m.at("GC_LIVE")==0);
+    tick+=200; v.update(true,true);
+    assert(m.at("GC_MASK")==0);
+    v._can.send_stop(); v._can.send_iq_pair(25); v._can.poll_config();
+    assert(!bus.sent);
+    puts("PASS Green CAN1 RX filter, decode, timeout and TX inhibit");
+    return 0;
+#endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;
     v._iq_max.v=10; v._rpm_max.v=1000;
     v._iq_rise.v=40; v._iq_start.v=0;

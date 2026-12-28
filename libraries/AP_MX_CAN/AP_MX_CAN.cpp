@@ -18,6 +18,11 @@ bool AP_MX_CAN::add_interface(AP_HAL::CANIface *can_iface)
     if (_can_iface != nullptr || can_iface == nullptr || !can_iface->is_initialized()) {
         return false;
     }
+#ifdef GVCP_GREEN_RX
+    if (can_iface->get_iface_num() != 0) {
+        return false;
+    }
+#endif
     _can_iface = can_iface;
     return true;
 }
@@ -60,6 +65,42 @@ void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_m
         return;
     }
     const uint32_t id = frame.id & AP_HAL::CANFrame::MaskExtID;
+#ifdef GVCP_GREEN_RX
+    if (frame.dlc != 8) { return; }
+    const auto *d = frame.data;
+    uint8_t i;
+    switch (id) {
+    case 0x18FF11F0U:
+        i = 0;
+        if (!(gc.seen & 1U) || timestamp_ms - gc.stamp[0] > 50U) {
+            gc.advanced = false;
+        } else if (gc.life != d[7]) {
+            gc.change_ms = timestamp_ms;
+            gc.advanced = true;
+        }
+        gc.state = d[0] & 15U;
+        gc.level = d[1] & 7U;
+        gc.life = d[7];
+        break;
+    case 0x18FF12F0U:
+        i = 1;
+        gc.nm = int32_t(get_le16(d+4)) - 5000;
+        gc.rpm = int32_t(get_le16(d+6)) - 12000;
+        break;
+    case 0x18FF13F0U:
+        i = 2;
+        gc.volts = get_le16(d);
+        gc.amps = int32_t(get_le16(d+2)) - 1000;
+        gc.count = d[4];
+        gc.code = d[5];
+        break;
+    default:
+        return;
+    }
+    gc.seen |= 1U << i;
+    gc.stamp[i] = timestamp_ms;
+    return;
+#endif
     if (id == 0x5D0U || id == 0x7D0U) {
         read_fragment(id, frame.data, frame.dlc, timestamp_ms);
         return;
@@ -200,12 +241,17 @@ bool AP_MX_CAN::send_iq_pair(int16_t deciamps)
 bool AP_MX_CAN::queue_command(uint8_t node, uint16_t current, uint16_t speed,
                               uint8_t mode, uint8_t heartbeat)
 {
+#ifdef GVCP_GREEN_RX
+    (void)node; (void)current; (void)speed; (void)mode; (void)heartbeat;
+    return false;
+#else
     const uint8_t data[8] {uint8_t(current), uint8_t(current >> 8), uint8_t(speed), uint8_t(speed >> 8),
                            mode, 0, 0, heartbeat};
     const uint32_t id = 0x0C0100D0U | (uint32_t(node) << 8);
     const AP_HAL::CANFrame frame(id | AP_HAL::CANFrame::FlagEFF, data, sizeof(data));
     return _can_iface->send(frame, AP_HAL::micros64() + 2000,
                             AP_HAL::CANIface::AbortOnError) == 1;
+#endif
 }
 #endif
 
@@ -213,6 +259,9 @@ bool AP_MX_CAN::queue_command(uint8_t node, uint16_t current, uint16_t speed,
 // V171 COMM_GET_CUSTOM_CONFIG, page 0. No writes or default-page requests.
 void AP_MX_CAN::poll_config()
 {
+#ifdef GVCP_GREEN_RX
+    return;
+#else
     const uint32_t now = AP_HAL::millis();
     if (!stopped()) {
         _pending = _valid_config = false;
@@ -228,6 +277,7 @@ void AP_MX_CAN::poll_config()
     const AP_HAL::CANFrame query(AP_HAL::CANFrame::FlagEFF | 0x8EFU, get, sizeof(get));
     _pending = _can_iface->send(query, AP_HAL::micros64()+2000U,
                                 AP_HAL::CANIface::AbortOnError) == 1;
+#endif
 }
 
 static float k2_float(const uint8_t *d)

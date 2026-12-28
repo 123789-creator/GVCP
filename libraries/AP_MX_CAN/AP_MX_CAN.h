@@ -2,6 +2,10 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchSpeed.h"
+// This branch builds a dedicated monitor. Only host regression tests opt out.
+#ifndef GVCP_K2_HOST_TEST
+#define GVCP_GREEN_RX 1
+#endif
 #include <AP_CANManager/AP_CANDriver.h>
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
@@ -12,6 +16,22 @@ public:
     bool add_interface(AP_HAL::CANIface *can_iface) override;
 
     void update();
+#ifdef GVCP_GREEN_RX
+    struct Feedback {
+        uint32_t stamp[3] {};
+        uint8_t seen = 0, state = 0, level = 0, life = 0, code = 0, count = 0;
+        int32_t rpm = 0, nm = 0, amps = 0;
+        uint16_t volts = 0;
+        uint32_t change_ms = 0;
+        bool advanced = false;
+        int32_t age(uint8_t i, uint32_t now) const {
+            if (!(seen & (1U << i))) { return -1; }
+            const uint32_t dt = now - stamp[i];
+            return dt > 999999U ? 999999 : int32_t(dt);
+        }
+    } gc;
+    bool attached() const { return _can_iface && _can_iface->is_initialized() && !_can_iface->is_busoff(); }
+#endif
     bool send_stop();
     bool send_iq_pair(int16_t deciamps);
     uint8_t seen_nodes() const;

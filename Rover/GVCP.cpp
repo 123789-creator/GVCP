@@ -75,6 +75,16 @@ GVCP::GVCP()
 
 void GVCP::init()
 {
+#ifdef GVCP_GREEN_RX
+    _enabled = true;
+    _pedal_iq = false;
+    auto *mgr = AP_CANManager::get_singleton();
+    if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can) || !_can.attached()) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN1 driver and protocol 15");
+    }
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN CAN1 RX ONLY");
+    return;
+#endif
     _enabled = _enable != 0;
     _pedal_iq = _enable == 2;
     if (!_enabled) {
@@ -437,6 +447,11 @@ void GVCP::update(bool manual_mode, bool output_enabled)
         return;
     }
     const uint32_t now = AP_HAL::millis();
+#ifdef GVCP_GREEN_RX
+    _can.update();
+    report(AP_HAL::millis());
+    return;
+#endif
     read_inputs(now);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     _can.update();
@@ -509,6 +524,33 @@ void GVCP::report(uint32_t now)
         return;
     }
     _last_report_ms = now;
+#ifdef GVCP_GREEN_RX
+    const auto &gc = _can.gc;
+    uint8_t mask = 0;
+    for (uint8_t i = 0; i < 3; i++) {
+        const int32_t age = gc.age(i, now);
+        if (age >= 0 && age <= (i == 2 ? 300 : 50)) {
+            mask |= 1U << i;
+        }
+    }
+    const bool live = gc.advanced && now - gc.change_ms <= 50U;
+    gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);
+    gcs().send_named_float("GC_MASK", mask);
+    gcs().send_named_float("GC_LIVE", live && (mask & 1U) ? 1 : 0);
+    gcs().send_named_float("GC_AGE1", gc.age(0, now));
+    gcs().send_named_float("GC_AGE2", gc.age(1, now));
+    gcs().send_named_float("GC_AGE3", gc.age(2, now));
+    gcs().send_named_float("GC_STATE", gc.state);
+    gcs().send_named_float("GC_LEVEL", gc.level);
+    gcs().send_named_float("GC_LIFE", gc.life);
+    gcs().send_named_float("GC_RPM", gc.rpm);
+    gcs().send_named_float("GC_NM", gc.nm);
+    gcs().send_named_float("GC_V", gc.volts);
+    gcs().send_named_float("GC_A", gc.amps);
+    gcs().send_named_float("GC_COUNT", gc.count);
+    gcs().send_named_float("GC_CODE", gc.code);
+    return;
+#endif
     gcs().send_named_float("GV_IQ_MODE", _pedal_iq ? 1.0f : 0.0f);
     if (!_pedal_iq) {
         gcs().send_named_float("GV_BLOCK", float(blocks()));
