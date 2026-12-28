@@ -19,7 +19,7 @@ bool AP_MX_CAN::add_interface(AP_HAL::CANIface *can_iface)
         return false;
     }
 #ifdef GVCP_GREEN_RX
-    if (can_iface->get_iface_num() != 0) {
+    if (can_iface != AP_HAL::get_HAL().can[0]) {
         return false;
     }
 #endif

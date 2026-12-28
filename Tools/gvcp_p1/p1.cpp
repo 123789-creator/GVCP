@@ -47,7 +47,8 @@ struct GPIO {
     void pinMode(int,int){}
     void write(int,int){}
 } pins;
-struct HAL { AnalogSource *analogin=&analog; GPIO *gpio=&pins; };
+struct CANIface;
+struct HAL { CANIface *can[1]{}; AnalogSource *analogin=&analog; GPIO *gpio=&pins; };
 struct CANFrame {
     static constexpr uint32_t FlagEFF=0x80000000U, MaskExtID=0x1FFFFFFFU;
     uint32_t id{};
@@ -60,8 +61,6 @@ struct CANFrame {
     bool isCanFDFrame() const{return false;}
 };
 struct CANIface {
-    int iface=0;
-    int get_iface_num() const {return iface;}
     enum CanIOFlags { AbortOnError };
     std::deque<CANFrame> rx;
     bool off=false,full=false;
@@ -92,6 +91,8 @@ struct CANIface {
         return 1;
     }
 } bus;
+HAL mock_hal;
+const HAL &get_HAL() { return mock_hal; }
 }
 const AP_HAL::HAL &hal=AP_HAL::HAL{};
 struct AP_CANDriver {
@@ -120,9 +121,9 @@ int main() {
     GVCP v;
 #ifdef GVCP_GREEN_RX
     v._enable.v=2;
-    bus.iface=1;
+    mock_hal.can[0]=nullptr;
     assert(!v._can.add_interface(&bus));
-    bus.iface=0;
+    mock_hal.can[0]=&bus;
     v.init();
     assert(v.enabled() && !v.pedal_iq() && !v.can_arm());
     tick=5000;

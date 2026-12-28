@@ -2,7 +2,7 @@ name: test ccache
 
 on:
   push:
-    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224', 'bench/p1-guard44-ramp15-1225', 'bench/p1-guard44-smooth-1225', 'bench/p1-smooth43-1225', 'bench/p1-smooth43-jump']
+    branches-ignore: ['bench/p1-ltmin-3080', 'bench/p1-ltmin-dual-relock', 'bench/p1-dual-half-slew-1224', 'bench/p1-guard44-ramp15-1225', 'bench/p1-guard44-smooth-1225', 'bench/p1-smooth43-1225', 'bench/p1-smooth43-jump', 'bench/p1-green-can1-rx']
     paths-ignore:
       # remove other vehicles
       - 'AntennaTracker/**'
@@ -146,4 +146,3 @@ jobs:
           PATH="/usr/lib/ccache:/opt/gcc-arm-none-eabi-${{matrix.gcc}}/bin:$PATH"
           Tools/scripts/build_tests/test_ccache.py --boards MatekF405,MatekF405-bdshot --min-cache-pct=75
           Tools/scripts/build_tests/test_ccache.py --boards Durandal,Pixhawk6X --min-cache-pct=70
-
