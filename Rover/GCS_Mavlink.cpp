@@ -665,6 +665,14 @@ MAV_RESULT GCS_MAVLINK_Rover::handle_command_int_packet(const mavlink_command_in
 {
     switch (packet.command) {
 
+    case MAV_CMD_COMPONENT_ARM_DISARM:
+        // Common MAVLink accepts disarm on an already locked vehicle without
+        // invoking disarm(). Cancel any pending local restart in that case.
+        if (is_zero(packet.param1) && rover.g2.gvcp.pedal_iq()) {
+            rover.arming.gvcp_cancel_restart();
+        }
+        return GCS_MAVLINK::handle_command_int_packet(packet, msg);
+
     case MAV_CMD_DO_CHANGE_SPEED:
         // param1 : unused
         // param2 : new speed in m/s
