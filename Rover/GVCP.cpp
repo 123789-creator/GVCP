@@ -65,6 +65,14 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Range: 0 400
     AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
 
+#ifdef GVCP_GREEN_RX
+    // @Param: CAN_PORT
+    // @DisplayName: Green monitor CAN port
+    // @Description: Select one physical CAN interface for the receive-only monitor at boot.
+    // @Values: 1:CAN1,2:CAN2
+    // @RebootRequired: True
+    AP_GROUPINFO("CAN_PORT", 13, GVCP, _can_port, 1),
+#endif
     AP_GROUPEND
 };
 
@@ -78,11 +86,19 @@ void GVCP::init()
 #ifdef GVCP_GREEN_RX
     _enabled = true;
     _pedal_iq = false;
+    const int8_t port = _can_port.get();
     auto *mgr = AP_CANManager::get_singleton();
-    if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can) || !_can.attached()) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN1 driver and protocol 15");
+    if (port < 1 || port > 2 || port > HAL_NUM_CAN_IFACES || !mgr) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: invalid port or CAN unavailable");
+        return;
     }
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN CAN1 RX ONLY");
+    _can.monitor_port = port;
+    if (!mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, port) || !_can.attached()) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN%u driver/protocol 15", unsigned(port));
+        return;
+    }
+    _bound_port = port;
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN RX ONLY CAN%u", unsigned(port));
     return;
 #endif
     _enabled = _enable != 0;
@@ -534,6 +550,7 @@ void GVCP::report(uint32_t now)
         }
     }
     const bool live = gc.advanced && now - gc.change_ms <= 50U;
+    gcs().send_named_float("GC_PORT", _bound_port);
     gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);
     gcs().send_named_float("GC_MASK", mask);
     gcs().send_named_float("GC_LIVE", live && (mask & 1U) ? 1 : 0);

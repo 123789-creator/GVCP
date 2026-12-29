@@ -284,7 +284,7 @@ void AP_CANManager::init()
 /*
   register a new CAN driver
  */
-bool AP_CANManager::register_driver(AP_CAN::Protocol dtype, AP_CANDriver *driver)
+bool AP_CANManager::register_driver(AP_CAN::Protocol dtype, AP_CANDriver *driver, uint8_t physical_port)
 {
     WITH_SEMAPHORE(_sem);
 
@@ -292,6 +292,10 @@ bool AP_CANManager::register_driver(AP_CAN::Protocol dtype, AP_CANDriver *driver
     AP_HAL::HAL& hal_mutable = AP_HAL::get_HAL_mutable();
 
     for (uint8_t i = 0; i < HAL_NUM_CAN_IFACES; i++) {
+        // Zero retains the legacy first-matching-interface behaviour.
+        if (physical_port != 0 && physical_port != i + 1U) {
+            continue;
+        }
         uint8_t drv_num = _interfaces[i]._driver_number;
         if (drv_num == 0 || drv_num > HAL_MAX_CAN_PROTOCOL_DRIVERS) {
             continue;

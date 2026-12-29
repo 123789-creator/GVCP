@@ -48,7 +48,8 @@ struct GPIO {
     void write(int,int){}
 } pins;
 struct CANIface;
-struct HAL { CANIface *can[1]{}; AnalogSource *analogin=&analog; GPIO *gpio=&pins; };
+#define HAL_NUM_CAN_IFACES 2
+struct HAL { CANIface *can[2]{}; AnalogSource *analogin=&analog; GPIO *gpio=&pins; };
 struct CANFrame {
     static constexpr uint32_t FlagEFF=0x80000000U, MaskExtID=0x1FFFFFFFU;
     uint32_t id{};
@@ -103,7 +104,9 @@ namespace AP_CAN {enum class Protocol{MX_CAN};}
 struct AP_CANManager {
     static AP_CANManager *get_singleton(){static AP_CANManager m;return &m;}
     AP_CANDriver *get_driver(uint8_t) const {return nullptr;}
-    bool register_driver(AP_CAN::Protocol, AP_CANDriver *d){return d->add_interface(&AP_HAL::bus);}
+    bool register_driver(AP_CAN::Protocol, AP_CANDriver *d, uint8_t port=0){
+        return d->add_interface(port ? AP_HAL::mock_hal.can[port-1] : &AP_HAL::bus);
+    }
 };
 struct GCS {
     std::map<std::string,float> values;
@@ -121,11 +124,26 @@ int main() {
     GVCP v;
 #ifdef GVCP_GREEN_RX
     v._enable.v=2;
-    mock_hal.can[0]=nullptr;
-    assert(!v._can.add_interface(&bus));
-    mock_hal.can[0]=&bus;
+    CANIface other;
+    mock_hal.can[0]=&other;
+    mock_hal.can[1]=&bus;
+    for (int p : {-1,0,3}) {
+        GVCP bad;
+        bad._can_port.v=p;
+        bad.init();
+        assert(!bad._can.attached() && !bad._bound_port);
+    }
+    GVCP first;
+    first._can_port.v=1;
+    first.init();
+    assert(first._bound_port==1 && first._can._can_iface==&other);
+    v._can_port.v=2;
+    v._can.monitor_port=2;
+    assert(!v._can.add_interface(&other));
     v.init();
     assert(v.enabled() && !v.pedal_iq() && !v.can_arm());
+    assert(v._bound_port==2 && v._can._can_iface==&bus);
+    v._can_port.v=1; // no change until reboot
     tick=5000;
     uint8_t a[]={2,3,0,0,0,0,0,255};
     uint8_t b[]={0,0,0,0,0x87,0x13,0x12,0x2f};
@@ -135,7 +153,7 @@ int main() {
     bus.rx.emplace_back(0x98ff13efU,c,8);
     v.update(true,true);
     auto &m=gcs().values;
-    assert(m.at("GC_MASK")==0);
+    assert(m.at("GC_MASK")==0 && m.at("GC_PORT")==2 && m.at("GC_RX")==1);
     for(int i=0;i<100;i++){
         tick+=10;
         bus.rx.emplace_back(0x98ff11f0U,a,8);
@@ -153,7 +171,7 @@ int main() {
     assert(m.at("GC_MASK")==0);
     v._can.send_stop(); v._can.send_iq_pair(25); v._can.poll_config();
     assert(!bus.sent);
-    puts("PASS Green CAN1 RX filter, decode, timeout and TX inhibit");
+    puts("PASS Green port selection and CAN2 RX filter, decode, timeout and TX inhibit");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;

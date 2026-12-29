@@ -17,6 +17,7 @@ public:
 
     void update();
 #ifdef GVCP_GREEN_RX
+    uint8_t monitor_port = 0;
     struct Feedback {
         uint32_t stamp[3] {};
         uint8_t seen = 0, state = 0, level = 0, life = 0, code = 0, count = 0;

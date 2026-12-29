@@ -37,6 +37,10 @@ private:
         Invalid
     };
 
+#ifdef GVCP_GREEN_RX
+    AP_Int8 _can_port;
+    uint8_t _bound_port = 0;
+#endif
     AP_Int8 _enable;
     AP_Float _thr_min;
     AP_Float _thr_max;

@@ -63,7 +63,7 @@ public:
     void init(void);
 
     // register a new driver
-    bool register_driver(AP_CAN::Protocol dtype, AP_CANDriver *driver);
+    bool register_driver(AP_CAN::Protocol dtype, AP_CANDriver *driver, uint8_t physical_port = 0);
 
     // register a new auxillary sensor driver for 11 bit address frames
     bool register_11bit_driver(AP_CAN::Protocol dtype, CANSensor *sensor, uint8_t &driver_index);
