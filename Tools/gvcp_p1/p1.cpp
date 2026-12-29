@@ -88,15 +88,7 @@ struct CANIface {
         (void)flags;
 
 #ifndef GVCP_K2_HOST_TEST
-        assert(f.id==0x8CFF0103U && f.dlc==8 && f.data[0]==0);
-        assert((f.data[1]+256*f.data[2])==12000);
-        assert((f.data[3]+256*f.data[4])==5000);
-        assert(!f.data[5] && !f.data[6] && f.data[7]==255);
-        assert(flags==(Loopback|AbortOnError));
-        if (full) { return 0; }
-        completed.push_back(f);
-        ++sent;
-        return 1;
+        assert(false && "CAN1 RX trace must never transmit");
 #endif
         assert(f.dlc==8 && f.id==(sent%2?0x8c01f0d0U:0x8c01efd0U));
         assert(f.data[7]==uint8_t(sent/2));
@@ -143,35 +135,22 @@ int main() {
 #ifdef GVCP_GREEN_RX
     v._enable.v=2;
     CANIface other;
-    mock_hal.can[0]=&other;
-    mock_hal.can[1]=&bus;
-    for (int p : {-1,0,3}) {
-        GVCP bad;
-        bad._can_port.v=p;
-        bad.init();
-        assert(!bad._can.attached() && !bad._bound_port);
-    }
-    GVCP first;
-    first._can_port.v=1;
-    first.init();
-    assert(first._bound_port==1 && first._can._can_iface==&other);
-    v._can_port.v=2;
-    v._can.monitor_port=2;
+    mock_hal.can[0]=&bus;
+    mock_hal.can[1]=&other;
     assert(!v._can.add_interface(&other));
     v.init();
     assert(v.enabled() && !v.pedal_iq() && !v.can_arm());
-    assert(v._bound_port==2 && v._can._can_iface==&bus);
-    v._can_port.v=1; // no change until reboot
+    assert(v._bound_port==1 && v._can._can_iface==&bus);
     tick=5000;
     uint8_t a[]={2,3,0,0,0,0,0,255};
     uint8_t b[]={0,0,0,0,0x87,0x13,0x12,0x2f};
     uint8_t c[]={0x58,2,0xe7,3,1,89,0,0};
-    bus.rx.emplace_back(0x18ff11f0U,a,8);
+    bus.rx.emplace_back(0x123U,a,8);
     bus.rx.emplace_back(0x98ff12f0U,b,7);
     bus.rx.emplace_back(0x98ff13efU,c,8);
     v.update(true,true);
     auto &m=gcs().values;
-    assert(m.at("GC_MASK")==0 && m.at("GC_PORT")==2 && m.at("GC_RX")==1);
+    assert(m.at("GC_MASK")==0 && m.at("GC_PORT")==1 && m.at("GC_RX")==1);
     for(int i=0;i<100;i++){
         tick+=10;
         bus.rx.emplace_back(0x98ff11f0U,a,8);
@@ -189,48 +168,31 @@ int main() {
     assert(m.at("GC_MASK")==0);
     v._can.send_stop(); v._can.send_iq_pair(25); v._can.poll_config();
     assert(!bus.sent);
-    for (int port : {1,2}) {
-        GVCP off;
-        off._can_port.v=port;
-        off._off_tx.v=1;
-        off._enable.v=2;
-        off.init();
-        assert(!off.can_arm());
-        auto &target=*mock_hal.can[port-1];
-        const auto &unused=*mock_hal.can[2-port];
-        const unsigned initial=unused.sent;
-        auto feed=[&](bool advance){
-            tick+=10;
-            if(advance) {++a[7];}
-            target.rx.emplace_back(0x98ff11f0U,a,8);
-            target.rx.emplace_back(0x98ff12f0U,b,8);
-            if(tick%100==0) {target.rx.emplace_back(0x98ff13f0U,c,8);}
-            off.update(true,true);
-        };
-        tick+=100-tick%100;
-        tick-=10;
-        feed(true);
-        assert(!target.sent);
-        for(int i=0;i<1000;i++) {feed(true);}
-        assert(target.sent==1000 && off._off_queued==1000 && !off._off_failed);
-        target.full=true;feed(true);target.full=false;
-        assert(off._off_failed==1 && target.sent==1000);
-        assert(off._can.tx_done==1000 && off._can.rx_frames==2105);
-        assert(off._can.trace_seq==3105 && off._can.gc.life==a[7]);
-        target.off=true;feed(true);target.off=false;
-        assert(!off._off_active && target.sent==1000);
-        for(int i=0;i<8;i++){feed(false);}
-        assert(!off._off_active);
-        feed(true);
-        assert(off._off_active);
-        tick+=400;off.update(false,false);
-        assert(!off._off_active && m.at("GC_OFF")==0 && m.at("GC_TXERR")==1);
-        const unsigned before=target.sent;
-        off._off_tx.v=0;feed(true);off._off_tx.v=1;
-        for(int i=0;i<20;i++){feed(true);}
-        assert(target.sent==before && unused.sent==initial);
+    assert(v._can.other_frames==3 && v._can.rx_frames==300);
+    a[0]=0x62; a[2]=0x2C; a[3]=1; a[4]=0x28; a[5]=0x12;
+    b[0]=0x2F; b[1]=0xFE; b[2]=75; b[3]=63;
+    c[6]=0xD2; c[7]=4;
+    for(int i=0;i<1000;++i){
+        tick+=10; ++a[7];
+        bus.rx.emplace_back(0x98ff11f0U,a,8);
+        bus.rx.emplace_back(0x98ff12f0U,b,8);
+        if(i%10==0) {bus.rx.emplace_back(0x98ff13f0U,c,8);}
+        v.update(true,true);
     }
-    puts("PASS single Green OFF both ports, exact payload, 100 Hz, stale LIFE, bus-off, TX failure, RX only");
+    assert(m.at("GC_N1")>=1080 && m.at("GC_N3")>=198);
+    assert(m.at("GC_DT1")==10 && m.at("GC_DT2")==10 && m.at("GC_DT3")==100);
+    assert(m.at("GC_TM")==35 && m.at("GC_TC")==23 && m.at("GC_MOTOR")==2);
+    assert(m.at("GC_MSTAT")==6 && m.at("GC_MAXNM")==300 && m.at("GC_MINNM")==-352);
+    assert(m.at("GC_VERH")==2 && m.at("GC_VERL")==1 && m.at("GC_LGAP")==0);
+    assert(v._can.rx_frames==2400 && v._can.trace_seq==2403 && !other.polls);
+    a[7]+=2;
+    for(int i=0;i<30;i++){
+        tick+=10;
+        bus.rx.emplace_back(0x98ff11f0U,a,8);
+        v.update(true,true);
+    }
+    assert(!bus.sent && !other.sent && m.at("GC_LIVE")==0 && v._can.gc.life_gap==1);
+    puts("PASS fixed CAN1 RX: 10/10/100 ms, fields, rollover, gaps, stale, CAN2 unused, no TX");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;

@@ -38,13 +38,8 @@ private:
     };
 
 #ifdef GVCP_GREEN_RX
-    AP_Int8 _can_port;
-    AP_Int8 _off_tx;
-    bool _off_allowed = false;
-    bool _off_active = false;
-    uint32_t _off_queued = 0;
-    uint32_t _off_failed = 0;
     uint8_t _bound_port = 0;
+    uint32_t _detail_ms = 0;
 #endif
     AP_Int8 _enable;
     AP_Float _thr_min;

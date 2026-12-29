@@ -65,21 +65,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Range: 0 400
     AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
 
-#ifdef GVCP_GREEN_RX
-    // @Param: CAN_PORT
-    // @DisplayName: Green monitor CAN port
-    // @Description: Select one physical CAN interface for the single-port OFF test at boot.
-    // @Values: 1:CAN1,2:CAN2
-    // @RebootRequired: True
-    AP_GROUPINFO("CAN_PORT", 13, GVCP, _can_port, 1),
-
-    // @Param: OFF_TX
-    // @DisplayName: Green OFF communication test
-    // @Description: Permit only fixed disabled OFF frames on an isolated bench with fresh feedback. Set to zero to stop. Reboot to start.
-    // @Values: 0:Receive only,1:OFF test
-    // @RebootRequired: True
-    AP_GROUPINFO("OFF_TX", 14, GVCP, _off_tx, 0),
-#endif
+    // Reserve indices 13 and 14. Legacy port/TX parameters cannot enable transmission.
     AP_GROUPEND
 };
 
@@ -93,20 +79,13 @@ void GVCP::init()
 #ifdef GVCP_GREEN_RX
     _enabled = true;
     _pedal_iq = false;
-    const int8_t port = _can_port.get();
     auto *mgr = AP_CANManager::get_singleton();
-    if (port < 1 || port > 2 || port > HAL_NUM_CAN_IFACES || !mgr) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: invalid port or CAN unavailable");
+    if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, 1) || !_can.attached()) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN1 driver and protocol 15");
         return;
     }
-    _can.monitor_port = port;
-    if (!mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, port) || !_can.attached()) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN%u driver/protocol 15", unsigned(port));
-        return;
-    }
-    _bound_port = port;
-    _off_allowed = _off_tx.get() == 1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN OFF TEST CAN%u TX=%u", unsigned(port), unsigned(_off_allowed));
+    _bound_port = 1;
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 RX TRACE ONLY");
     return;
 #endif
     _enabled = _enable != 0;
@@ -303,7 +282,7 @@ const char *GVCP::controller_error() const
 const char *GVCP::prearm_error() const
 {
 #ifdef GVCP_GREEN_RX
-    return "Green OFF bench: drive locked";
+    return "CAN1 RX only: drive locked";
 #endif
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     if (!_pedal_iq || _enable != 2) {
@@ -476,20 +455,7 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
-    // Rover invokes this task at 100 Hz. Never replay missed slots.
-    const uint32_t sample_ms = AP_HAL::millis();
-    if (_off_tx.get() != 1 || _can_port.get() != _bound_port) {
-        _off_allowed = false;
-    }
-    _off_active = _off_allowed && _can.attached() && _can.gc.ready_for_off(sample_ms);
-    if (_off_active) {
-        if (_can.queue_green_off()) {
-            ++_off_queued;
-        } else {
-            ++_off_failed;
-        }
-    }
-    report(sample_ms);
+    report(AP_HAL::millis());
     return;
 #endif
     read_inputs(now);
@@ -560,6 +526,30 @@ uint16_t GVCP::blocks() const
 
 void GVCP::report(uint32_t now)
 {
+#ifdef GVCP_GREEN_RX
+    // Interleave details with the existing 5 Hz status packet group.
+    if (now - _last_report_ms >= 90 && now - _last_report_ms < 200 && now - _detail_ms >= 180) {
+        _detail_ms = now;
+        const auto &detail = _can.gc;
+        gcs().send_named_float("GC_N1", detail.frames[0]);
+        gcs().send_named_float("GC_N2", detail.frames[1]);
+        gcs().send_named_float("GC_N3", detail.frames[2]);
+        gcs().send_named_float("GC_DT1", detail.period(0, now));
+        gcs().send_named_float("GC_DT2", detail.period(1, now));
+        gcs().send_named_float("GC_DT3", detail.period(2, now));
+        gcs().send_named_float("GC_OTHER", _can.other_frames);
+        gcs().send_named_float("GC_LGAP", detail.life_gap);
+        gcs().send_named_float("GC_MOTOR", detail.motor);
+        gcs().send_named_float("GC_MSTAT", detail.mstat);
+        gcs().send_named_float("GC_TM", detail.motor_c);
+        gcs().send_named_float("GC_TC", detail.inverter_c);
+        gcs().send_named_float("GC_MAXNM", detail.upper_nm);
+        gcs().send_named_float("GC_MINNM", detail.lower_nm);
+        gcs().send_named_float("GC_RES", detail.resolver * 0.1f);
+        gcs().send_named_float("GC_VERH", detail.version_hi);
+        gcs().send_named_float("GC_VERL", detail.version_lo);
+    }
+#endif
     if (now - _last_report_ms < 200) {
         return;
     }
@@ -574,12 +564,8 @@ void GVCP::report(uint32_t now)
         }
     }
     const bool live = gc.advanced && now - gc.change_ms <= 50U;
-    gcs().send_named_float("GC_TX", _can.tx_done);
     gcs().send_named_float("GC_RXCNT", _can.rx_frames);
     gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
-    gcs().send_named_float("GC_OFF", _off_active ? 1 : 0);
-    gcs().send_named_float("GC_TXQ", _off_queued);
-    gcs().send_named_float("GC_TXERR", _off_failed);
     gcs().send_named_float("GC_PORT", _bound_port);
     gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);
     gcs().send_named_float("GC_MASK", mask);

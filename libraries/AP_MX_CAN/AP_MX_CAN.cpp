@@ -22,8 +22,7 @@ bool AP_MX_CAN::add_interface(AP_HAL::CANIface *can_iface)
         return false;
     }
 #ifdef GVCP_GREEN_RX
-    if (monitor_port < 1 || monitor_port > HAL_NUM_CAN_IFACES ||
-        can_iface != AP_HAL::get_HAL().can[monitor_port - 1]) {
+    if (can_iface != AP_HAL::get_HAL().can[0]) {
         return false;
     }
 #endif
@@ -46,18 +45,6 @@ bool AP_MX_CAN::log_ready() const
 #endif
 }
 
-bool AP_MX_CAN::queue_green_off()
-{
-    if (!attached() || !gc.ready_for_off(AP_HAL::millis())) {
-        return false;
-    }
-    // MCU protocol V.2 section 5.1. OFF, disabled, no active discharge.
-    // Intel offsets: zero rpm +12000, zero Nm +5000. N, no brake inputs.
-    const uint8_t data[8] {0x00, 0xE0, 0x2E, 0x88, 0x13, 0x00, 0x00, 0xFF};
-    const AP_HAL::CANFrame frame(AP_HAL::CANFrame::FlagEFF | 0x0CFF0103U, data, sizeof(data));
-    return _can_iface->send(frame, AP_HAL::micros64() + 2000U,
-                            AP_HAL::CANIface::AbortOnError | AP_HAL::CANIface::Loopback) == 1;
-}
 #endif
 
 void AP_MX_CAN::update()
@@ -79,33 +66,27 @@ void AP_MX_CAN::update()
             break;
         }
 #ifdef GVCP_GREEN_RX
-        // H7 sends Loopback events from the TX-complete ISR. Never treat these
-        // or injected MAVCAN traffic as controller feedback.
-        if ((flags & AP_HAL::CANIface::IsMAVCAN) || !frame.isExtended() ||
+        // Capture classic CAN data frames before protocol filtering. Ignore local echoes.
+        if ((flags & (AP_HAL::CANIface::IsMAVCAN | AP_HAL::CANIface::Loopback)) ||
             frame.isRemoteTransmissionRequest() || frame.isErrorFrame() ||
-            frame.isCanFDFrame() || frame.dlc != 8) {
+            frame.isCanFDFrame() || frame.dlc > 8) {
             continue;
         }
-        const uint32_t raw_id = frame.id & AP_HAL::CANFrame::MaskExtID;
-        const bool tx = (flags & AP_HAL::CANIface::Loopback) != 0;
-        if (tx) {
-            if (raw_id != 0x0CFF0103U) { continue; }
-            ++tx_done;
-        } else {
-            if (raw_id != 0x18FF11F0U && raw_id != 0x18FF12F0U && raw_id != 0x18FF13F0U) {
-                continue;
-            }
-            ++rx_frames;
-        }
+        const uint32_t raw_id = frame.id & (frame.isExtended() ? AP_HAL::CANFrame::MaskExtID : 0x7FFU);
         ++trace_seq;
 #if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
-        const auto *bytes = frame.data;
-        AP::logger().Write("GCAN", "TimeUS,Seq,Id,Port,Tx,Dlc,B0,B1,B2,B3,B4,B5,B6,B7",
+        uint8_t bytes[8] {};
+        memcpy(bytes, frame.data, frame.dlc);
+        AP::logger().Write("GCR1", "TimeUS,Seq,Id,Port,Ext,Dlc,B0,B1,B2,B3,B4,B5,B6,B7",
                            "QIIBBBBBBBBBBB", timestamp_us, trace_seq, raw_id,
-                           monitor_port, unsigned(tx), frame.dlc, bytes[0], bytes[1],
+                           1, unsigned(frame.isExtended()), frame.dlc, bytes[0], bytes[1],
                            bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
 #endif
-        if (tx) { continue; }
+        if (!frame.isExtended() || frame.dlc != 8 ||
+            (raw_id != 0x18FF11F0U && raw_id != 0x18FF12F0U && raw_id != 0x18FF13F0U)) {
+            ++other_frames;
+            continue;
+        }
 #endif
         const uint64_t now = AP_HAL::micros64();
         if (timestamp_us > now || now - timestamp_us > status_timeout_ms * 1000ULL) {
@@ -132,20 +113,32 @@ void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_m
         if (!(gc.seen & 1U) || timestamp_ms - gc.stamp[0] > 50U) {
             gc.advanced = false;
         } else if (gc.life != d[7]) {
+            if (uint8_t(gc.life + 1U) != d[7]) {
+                ++gc.life_gap;
+            }
             gc.change_ms = timestamp_ms;
             gc.advanced = true;
         }
+        gc.version_hi = (d[0] >> 4) & 3U;
+        gc.version_lo = d[0] >> 6;
+        gc.upper_nm = get_le16(d+2);
+        gc.lower_nm = int32_t(get_le16(d+4)) - 5000;
         gc.state = d[0] & 15U;
         gc.level = d[1] & 7U;
         gc.life = d[7];
         break;
     case 0x18FF12F0U:
         i = 1;
+        gc.motor = d[0] >> 4;
+        gc.mstat = d[1] & 7U;
+        gc.motor_c = int16_t(d[2]) - 40;
+        gc.inverter_c = int16_t(d[3]) - 40;
         gc.nm = int32_t(get_le16(d+4)) - 5000;
         gc.rpm = int32_t(get_le16(d+6)) - 12000;
         break;
     case 0x18FF13F0U:
         i = 2;
+        gc.resolver = get_le16(d+6);
         gc.volts = get_le16(d);
         gc.amps = int32_t(get_le16(d+2)) - 1000;
         gc.count = d[4];
@@ -154,6 +147,9 @@ void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_m
     default:
         return;
     }
+    ++rx_frames;
+    ++gc.frames[i];
+    gc.delta[i] = timestamp_ms - gc.stamp[i];
     gc.seen |= 1U << i;
     gc.stamp[i] = timestamp_ms;
     return;

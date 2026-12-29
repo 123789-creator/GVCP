@@ -2,7 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchSpeed.h"
-// This branch builds a dedicated OFF test. Only host regression tests opt out.
+// This branch builds a CAN1 receive-only monitor. Only host regression tests opt out.
 #ifndef GVCP_K2_HOST_TEST
 #define GVCP_GREEN_RX 1
 #endif
@@ -17,10 +17,8 @@ public:
 
     void update();
 #ifdef GVCP_GREEN_RX
-    bool queue_green_off();
-    uint32_t tx_done = 0, rx_frames = 0, trace_seq = 0;
+    uint32_t rx_frames = 0, other_frames = 0, trace_seq = 0;
     bool log_ready() const;
-    uint8_t monitor_port = 0;
     struct Feedback {
         uint32_t stamp[3] {};
         uint8_t seen = 0, state = 0, level = 0, life = 0, code = 0, count = 0;
@@ -28,9 +26,14 @@ public:
         uint16_t volts = 0;
         uint32_t change_ms = 0;
         bool advanced = false;
-        bool ready_for_off(uint32_t now) const {
-            return seen == 7 && advanced && now - change_ms <= 50U &&
-                   now - stamp[0] <= 50U && now - stamp[1] <= 50U && now - stamp[2] <= 300U;
+        uint32_t frames[3] {}, delta[3] {}, life_gap = 0;
+        uint8_t motor = 0, mstat = 0, version_hi = 0, version_lo = 0;
+        int16_t motor_c = 0, inverter_c = 0;
+        uint16_t upper_nm = 0, resolver = 0;
+        int32_t lower_nm = 0;
+        int32_t period(uint8_t i, uint32_t now) const {
+            return frames[i] < 2 || now - stamp[i] > (i == 2 ? 300U : 50U) ?
+                -1 : int32_t(delta[i]);
         }
         int32_t age(uint8_t i, uint32_t now) const {
             if (!(seen & (1U << i))) { return -1; }
