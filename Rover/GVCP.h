@@ -38,6 +38,7 @@ private:
     };
 
 #ifdef GVCP_GREEN_RX
+    AP_Int8 _off_test;
     uint8_t _bound_port = 0;
     uint32_t _detail_ms = 0;
 #endif

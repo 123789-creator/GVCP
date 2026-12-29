@@ -66,6 +66,13 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
 
     // Reserve indices 13 and 14. Legacy port/TX parameters cannot enable transmission.
+#ifdef GVCP_GREEN_RX
+    // @Param: OFF_TEST
+    // @DisplayName: Single CAN1 bench OFF trial
+    // @Description: After boot select zero then one for a 30 second disabled-neutral test. Never enables drive. Return to zero to cancel.
+    // @Values: 0:Monitor,1:Request one OFF trial
+    AP_GROUPINFO("OFF_TEST", 16, GVCP, _off_test, 0),
+#endif
     AP_GROUPEND
 };
 
@@ -85,7 +92,7 @@ void GVCP::init()
         return;
     }
     _bound_port = 1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 RX TRACE ONLY");
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 MONITOR + OFF TEST");
     return;
 #endif
     _enabled = _enable != 0;
@@ -282,7 +289,7 @@ const char *GVCP::controller_error() const
 const char *GVCP::prearm_error() const
 {
 #ifdef GVCP_GREEN_RX
-    return "CAN1 RX only: drive locked";
+    return "CAN1 bench: drive locked";
 #endif
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     if (!_pedal_iq || _enable != 2) {
@@ -455,6 +462,7 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
+    _can.service_off(_off_test.get(), AP_HAL::millis());
     report(AP_HAL::millis());
     return;
 #endif
@@ -537,7 +545,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GC_DT1", detail.period(0, now));
         gcs().send_named_float("GC_DT2", detail.period(1, now));
         gcs().send_named_float("GC_DT3", detail.period(2, now));
-        gcs().send_named_float("GC_OTHER", _can.other_frames);
+
         gcs().send_named_float("GC_LGAP", detail.life_gap);
         gcs().send_named_float("GC_MOTOR", detail.motor);
         gcs().send_named_float("GC_MSTAT", detail.mstat);
@@ -565,6 +573,11 @@ void GVCP::report(uint32_t now)
     }
     const bool live = gc.advanced && now - gc.change_ms <= 50U;
     gcs().send_named_float("GC_RXCNT", _can.rx_frames);
+    gcs().send_named_float("GC_OTHER", _can.other_frames);
+    gcs().send_named_float("GC_TEST", _can.trial);
+    gcs().send_named_float("GC_QUEUE", _can.queued);
+    gcs().send_named_float("GC_TXOK", _can.completed);
+    gcs().send_named_float("GC_FAIL", _can.failures);
     gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
     gcs().send_named_float("GC_PORT", _bound_port);
     gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);

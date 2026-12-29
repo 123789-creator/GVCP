@@ -1,3 +1,4 @@
+#define GVCP_OFF_MOCK 1
 // Host test only. One translation unit lets the harness inspect the preview state.
 #include <cstdint>
 #include <cassert>
@@ -88,7 +89,13 @@ struct CANIface {
         (void)flags;
 
 #ifndef GVCP_K2_HOST_TEST
-        assert(false && "CAN1 RX trace must never transmit");
+        const uint8_t expected[8]={0,224,46,136,19,0,0,0};
+        assert(f.id==0x8cff0103U && f.dlc==8 && !memcmp(f.data,expected,8));
+        assert(flags==(Loopback|AbortOnError));
+        if(full) return 0;
+        ++sent;
+        if(!fail_once) completed.push_back(f);
+        return 1;
 #endif
         assert(f.dlc==8 && f.id==(sent%2?0x8c01f0d0U:0x8c01efd0U));
         assert(f.data[7]==uint8_t(sent/2));
@@ -192,7 +199,34 @@ int main() {
         v.update(true,true);
     }
     assert(!bus.sent && !other.sent && m.at("GC_LIVE")==0 && v._can.gc.life_gap==1);
-    puts("PASS fixed CAN1 RX: 10/10/100 ms, fields, rollover, gaps, stale, CAN2 unused, no TX");
+    puts("PASS CAN1 default monitor, timeout, rollover and K2 exclusion");
+    a[0]=0x70; a[1]=3; b[0]=0x10; c[0]=4; c[1]=0; c[5]=24;
+    auto cycle=[&](int dt=10){
+        tick+=dt; a[7]++;
+        bus.rx.emplace_back(0x98ff11f0U,a,8);
+        bus.rx.emplace_back(0x98ff12f0U,b,8);
+        bus.rx.emplace_back(0x98ff13f0U,c,8);
+        v.update(true,false);
+    };
+    v._off_test.v=1;
+    cycle(60); assert(!bus.sent && v._can.trial==3);
+    cycle(); assert(!bus.sent);
+    auto reset_trial=[&](){v._off_test.v=0;cycle();v._off_test.v=1;};
+    reset_trial();
+    for(unsigned i=0;i<3001;++i) cycle();
+    assert(v._can.trial==2 && bus.sent==3000 && v._can.completed==3000 && !other.sent);
+    cycle(); assert(bus.sent==3000);
+    reset_trial(); cycle(); cycle(20); assert(v._can.trial==4);
+    reset_trial(); cycle(); ++a[7];cycle();assert(v._can.trial==3);
+    reset_trial();bus.full=true;cycle();assert(v._can.trial==5);bus.full=false;
+    reset_trial();c[0]=100;cycle();assert(v._can.trial==3);c[0]=4;
+    reset_trial();cycle();tick+=60;v.update(true,false);assert(v._can.trial==3);
+    reset_trial();bus.fail_once=true;cycle();cycle();assert(v._can.trial==5);
+    assert(v._can.failures==2 && !v.can_arm() && !other.sent);
+    GVCP reboot; reboot._off_test.v=1;reboot.init();
+    reboot._can.gc=v._can.gc;
+    reboot.update(true,false);assert(!reboot._can.queued);
+    puts("PASS OFF exact payload, 30s lockout, boot, timeout, gap, delay, TX failure");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;

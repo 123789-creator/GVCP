@@ -2,7 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchSpeed.h"
-// This branch builds a CAN1 receive-only monitor. Only host regression tests opt out.
+// CAN1 monitor, with a bounded disabled-neutral trial. K2 only in host tests.
 #ifndef GVCP_K2_HOST_TEST
 #define GVCP_GREEN_RX 1
 #endif
@@ -19,6 +19,13 @@ public:
 #ifdef GVCP_GREEN_RX
     uint32_t rx_frames = 0, other_frames = 0, trace_seq = 0;
     bool log_ready() const;
+    void service_off(int8_t request, uint32_t now);
+    uint32_t queued=0, completed=0, failures=0;
+    uint8_t trial=0;
+private:
+    bool ready_edge=false, pending_off=false;
+    uint32_t trial_start=0, last_send=0, initial_gap=0;
+public:
     struct Feedback {
         uint32_t stamp[3] {};
         uint8_t seen = 0, state = 0, level = 0, life = 0, code = 0, count = 0;

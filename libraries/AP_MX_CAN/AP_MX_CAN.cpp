@@ -36,10 +36,71 @@ void AP_MX_CAN::init(uint8_t, bool)
 }
 
 #ifdef GVCP_GREEN_RX
+// Single fixed payload. This path cannot construct enable, discharge or demand.
+static constexpr uint32_t off_id = AP_HAL::CANFrame::FlagEFF | 0x0CFF0103U;
+static constexpr uint8_t off_data[8] = {0,0xE0,0x2E,0x88,0x13,0,0,0};
+
+void AP_MX_CAN::service_off(int8_t request, uint32_t now)
+{
+    // A persisted 1 at boot must never start traffic.
+    if (request != 1) {
+        ready_edge = request == 0;
+        trial = 0;
+        return;
+    }
+    const bool start = ready_edge;
+    if (!start && trial != 1) {
+        return;
+    }
+    ready_edge = false;
+    if (start) {
+        trial_start = now;
+        initial_gap = gc.life_gap;
+    }
+    if (now - trial_start >= 30000U) {
+        trial = 2;
+        return;
+    }
+    // Only the isolated, unpowered propulsion bench. Voltage is an extra
+    // consistency check and is not proof of electrical isolation.
+    if (!attached() || gc.seen != 7 || !gc.advanced || now-gc.change_ms > 50U ||
+        now-gc.stamp[0] > 50U || now-gc.stamp[1] > 50U || now-gc.stamp[2] > 300U ||
+        gc.life_gap != initial_gap || gc.state != 0 || gc.volts > 10 || gc.motor != 1 ||
+        !log_ready()) {
+        trial = 3;
+        return;
+    }
+    if (!start && now-last_send < 9U) {
+        return;
+    }
+    if (!start && now-last_send > 16U) {
+        trial = 4;
+        return;
+    }
+    if (pending_off) {
+        ++failures;
+        trial = 5;
+        return;
+    }
+    const AP_HAL::CANFrame frame(off_id,off_data,8);
+    if (_can_iface->send(frame, AP_HAL::micros64()+2000U,
+            AP_HAL::CANIface::AbortOnError | AP_HAL::CANIface::Loopback) != 1) {
+        ++failures;
+        trial = 5;
+        return;
+    }
+    last_send = now;
+    ++queued;
+    pending_off = true;
+    trial = 1;
+}
+
 bool AP_MX_CAN::log_ready() const
 {
 #if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
     return AP::logger().logging_started() && !AP::logger().logging_failed();
+#elif defined(GVCP_OFF_MOCK)
+    return true;
 #else
     return false;
 #endif
@@ -66,6 +127,19 @@ void AP_MX_CAN::update()
             break;
         }
 #ifdef GVCP_GREEN_RX
+        // Match only the pending local TX completion. It is never MCU feedback.
+        if (pending_off && (flags & AP_HAL::CANIface::Loopback) &&
+            !(flags & AP_HAL::CANIface::IsMAVCAN) && frame.id == off_id &&
+            frame.dlc == 8 && !frame.isCanFDFrame() && !memcmp(frame.data, off_data, 8)) {
+            pending_off = false;
+            ++completed;
+#if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
+            AP::logger().Write("GCT1", "TimeUS,Seq,Id,Port,Ext,Dlc,B0,B1,B2,B3,B4,B5,B6,B7",
+                               "QIIBBBBBBBBBBB", timestamp_us, completed, uint32_t(0x0CFF0103),
+                               1,1,8,0,224,46,136,19,0,0,0);
+#endif
+            continue;
+        }
         // Capture classic CAN data frames before protocol filtering. Ignore local echoes.
         if ((flags & (AP_HAL::CANIface::IsMAVCAN | AP_HAL::CANIface::Loopback)) ||
             frame.isRemoteTransmissionRequest() || frame.isErrorFrame() ||
@@ -113,11 +187,12 @@ void AP_MX_CAN::handle_frame(const AP_HAL::CANFrame &frame, uint32_t timestamp_m
         if (!(gc.seen & 1U) || timestamp_ms - gc.stamp[0] > 50U) {
             gc.advanced = false;
         } else if (gc.life != d[7]) {
-            if (uint8_t(gc.life + 1U) != d[7]) {
+            gc.advanced = uint8_t(gc.life + 1U) == d[7];
+            if (!gc.advanced) {
                 ++gc.life_gap;
+            } else {
+                gc.change_ms = timestamp_ms;
             }
-            gc.change_ms = timestamp_ms;
-            gc.advanced = true;
         }
         gc.version_hi = (d[0] >> 4) & 3U;
         gc.version_lo = d[0] >> 6;
