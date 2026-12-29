@@ -18,6 +18,8 @@ public:
     void update();
 #ifdef GVCP_GREEN_RX
     bool queue_green_off();
+    uint32_t tx_done = 0, rx_frames = 0, trace_seq = 0;
+    bool log_ready() const;
     uint8_t monitor_port = 0;
     struct Feedback {
         uint32_t stamp[3] {};

@@ -62,7 +62,9 @@ struct CANFrame {
     bool isCanFDFrame() const{return false;}
 };
 struct CANIface {
-    enum CanIOFlags { AbortOnError };
+    using CanIOFlags=uint16_t;
+    static constexpr CanIOFlags Loopback=1, AbortOnError=2, IsMAVCAN=4;
+    std::deque<CANFrame> completed;
     std::deque<CANFrame> rx;
     bool off=false,full=false;
     int last_da=0;
@@ -74,18 +76,25 @@ struct CANIface {
     bool select(bool &rd,bool &wr,const CANFrame *p,uint64_t until){
         assert(rd && !wr && !p && until==micros64()); ++polls; return !rx.empty();
     }
-    int receive(CANFrame &f,uint64_t &t,CanIOFlags&){
+    int receive(CANFrame &f,uint64_t &t,CanIOFlags&flags){
+        if(!completed.empty()){
+            f=completed.front();completed.pop_front();t=micros64();flags=Loopback;return 1;
+        }
+        flags=0;
         if(rx.empty()) return 0;
         f=rx.front(); rx.pop_front(); t=micros64(); return 1;
     }
-    int send(const CANFrame &f,uint64_t,CanIOFlags){
+    int send(const CANFrame &f,uint64_t,CanIOFlags flags){
+        (void)flags;
 
 #ifndef GVCP_K2_HOST_TEST
         assert(f.id==0x8CFF0103U && f.dlc==8 && f.data[0]==0);
         assert((f.data[1]+256*f.data[2])==12000);
         assert((f.data[3]+256*f.data[4])==5000);
         assert(!f.data[5] && !f.data[6] && f.data[7]==255);
+        assert(flags==(Loopback|AbortOnError));
         if (full) { return 0; }
+        completed.push_back(f);
         ++sent;
         return 1;
 #endif
@@ -206,6 +215,8 @@ int main() {
         assert(target.sent==1000 && off._off_queued==1000 && !off._off_failed);
         target.full=true;feed(true);target.full=false;
         assert(off._off_failed==1 && target.sent==1000);
+        assert(off._can.tx_done==1000 && off._can.rx_frames==2105);
+        assert(off._can.trace_seq==3105 && off._can.gc.life==a[7]);
         target.off=true;feed(true);target.off=false;
         assert(!off._off_active && target.sent==1000);
         for(int i=0;i<8;i++){feed(false);}

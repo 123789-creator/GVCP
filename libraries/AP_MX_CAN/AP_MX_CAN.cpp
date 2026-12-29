@@ -1,5 +1,8 @@
 #include "AP_MX_CAN.h"
 #include <string.h>
+#if defined(CONFIG_HAL_BOARD) && defined(GVCP_GREEN_RX)
+#include <AP_Logger/AP_Logger.h>
+#endif
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
 #include <AP_Math/AP_Math.h>
@@ -34,6 +37,15 @@ void AP_MX_CAN::init(uint8_t, bool)
 }
 
 #ifdef GVCP_GREEN_RX
+bool AP_MX_CAN::log_ready() const
+{
+#if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
+    return AP::logger().logging_started() && !AP::logger().logging_failed();
+#else
+    return false;
+#endif
+}
+
 bool AP_MX_CAN::queue_green_off()
 {
     if (!attached() || !gc.ready_for_off(AP_HAL::millis())) {
@@ -44,7 +56,7 @@ bool AP_MX_CAN::queue_green_off()
     const uint8_t data[8] {0x00, 0xE0, 0x2E, 0x88, 0x13, 0x00, 0x00, 0xFF};
     const AP_HAL::CANFrame frame(AP_HAL::CANFrame::FlagEFF | 0x0CFF0103U, data, sizeof(data));
     return _can_iface->send(frame, AP_HAL::micros64() + 2000U,
-                            AP_HAL::CANIface::AbortOnError) == 1;
+                            AP_HAL::CANIface::AbortOnError | AP_HAL::CANIface::Loopback) == 1;
 }
 #endif
 
@@ -66,6 +78,35 @@ void AP_MX_CAN::update()
         if (_can_iface->receive(frame, timestamp_us, flags) != 1) {
             break;
         }
+#ifdef GVCP_GREEN_RX
+        // H7 sends Loopback events from the TX-complete ISR. Never treat these
+        // or injected MAVCAN traffic as controller feedback.
+        if ((flags & AP_HAL::CANIface::IsMAVCAN) || !frame.isExtended() ||
+            frame.isRemoteTransmissionRequest() || frame.isErrorFrame() ||
+            frame.isCanFDFrame() || frame.dlc != 8) {
+            continue;
+        }
+        const uint32_t raw_id = frame.id & AP_HAL::CANFrame::MaskExtID;
+        const bool tx = (flags & AP_HAL::CANIface::Loopback) != 0;
+        if (tx) {
+            if (raw_id != 0x0CFF0103U) { continue; }
+            ++tx_done;
+        } else {
+            if (raw_id != 0x18FF11F0U && raw_id != 0x18FF12F0U && raw_id != 0x18FF13F0U) {
+                continue;
+            }
+            ++rx_frames;
+        }
+        ++trace_seq;
+#if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
+        const auto *bytes = frame.data;
+        AP::logger().Write("GCAN", "TimeUS,Seq,Id,Port,Tx,Dlc,B0,B1,B2,B3,B4,B5,B6,B7",
+                           "QIIBBBBBBBBBBB", timestamp_us, trace_seq, raw_id,
+                           monitor_port, unsigned(tx), frame.dlc, bytes[0], bytes[1],
+                           bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
+#endif
+        if (tx) { continue; }
+#endif
         const uint64_t now = AP_HAL::micros64();
         if (timestamp_us > now || now - timestamp_us > status_timeout_ms * 1000ULL) {
             continue;

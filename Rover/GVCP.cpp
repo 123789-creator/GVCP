@@ -574,6 +574,9 @@ void GVCP::report(uint32_t now)
         }
     }
     const bool live = gc.advanced && now - gc.change_ms <= 50U;
+    gcs().send_named_float("GC_TX", _can.tx_done);
+    gcs().send_named_float("GC_RXCNT", _can.rx_frames);
+    gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
     gcs().send_named_float("GC_OFF", _off_active ? 1 : 0);
     gcs().send_named_float("GC_TXQ", _off_queued);
     gcs().send_named_float("GC_TXERR", _off_failed);
