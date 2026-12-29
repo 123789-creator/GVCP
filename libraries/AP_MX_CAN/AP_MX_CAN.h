@@ -18,7 +18,8 @@ public:
     void update();
 #ifdef GVCP_GREEN_RX
     bool queue_green_off();
-    uint32_t tx_done = 0, rx_frames = 0, trace_seq = 0;
+    uint32_t tx_done = 0, rx_frames = 0, queued = 0, failed = 0;
+    uint32_t *shared_seq = nullptr;
     bool log_ready() const;
     uint8_t monitor_port = 0;
     struct Feedback {
@@ -28,6 +29,18 @@ public:
         uint16_t volts = 0;
         uint32_t change_ms = 0;
         bool advanced = false;
+        uint8_t fresh_mask(uint32_t now) const {
+            uint8_t bits = 0;
+            for (uint8_t i = 0; i < 3; ++i) {
+                if ((seen & (1U << i)) && now - stamp[i] <= (i == 2 ? 300U : 50U)) {
+                    bits |= 1U << i;
+                }
+            }
+            return bits;
+        }
+        bool live(uint32_t now) const {
+            return (fresh_mask(now) & 1U) && advanced && now - change_ms <= 50U;
+        }
         bool ready_for_off(uint32_t now) const {
             return seen == 7 && advanced && now - change_ms <= 50U &&
                    now - stamp[0] <= 50U && now - stamp[1] <= 50U && now - stamp[2] <= 300U;

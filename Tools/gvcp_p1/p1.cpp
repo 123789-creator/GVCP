@@ -145,23 +145,9 @@ int main() {
     CANIface other;
     mock_hal.can[0]=&other;
     mock_hal.can[1]=&bus;
-    for (int p : {-1,0,3}) {
-        GVCP bad;
-        bad._can_port.v=p;
-        bad.init();
-        assert(!bad._can.attached() && !bad._bound_port);
-    }
-    GVCP first;
-    first._can_port.v=1;
-    first.init();
-    assert(first._bound_port==1 && first._can._can_iface==&other);
-    v._can_port.v=2;
-    v._can.monitor_port=2;
-    assert(!v._can.add_interface(&other));
     v.init();
     assert(v.enabled() && !v.pedal_iq() && !v.can_arm());
-    assert(v._bound_port==2 && v._can._can_iface==&bus);
-    v._can_port.v=1; // no change until reboot
+    assert(v._can._can_iface==&other && v._can2._can_iface==&bus);
     tick=5000;
     uint8_t a[]={2,3,0,0,0,0,0,255};
     uint8_t b[]={0,0,0,0,0x87,0x13,0x12,0x2f};
@@ -171,7 +157,7 @@ int main() {
     bus.rx.emplace_back(0x98ff13efU,c,8);
     v.update(true,true);
     auto &m=gcs().values;
-    assert(m.at("GC_MASK")==0 && m.at("GC_PORT")==2 && m.at("GC_RX")==1);
+    assert(m.at("GC_MASK")==0 && m.at("GC_PORT")==0 && m.at("GC_RX")==1);
     for(int i=0;i<100;i++){
         tick+=10;
         bus.rx.emplace_back(0x98ff11f0U,a,8);
@@ -191,7 +177,7 @@ int main() {
     assert(!bus.sent);
     for (int port : {1,2}) {
         GVCP off;
-        off._can_port.v=port;
+        auto &driver=port==1?off._can:off._can2;
         off._off_tx.v=1;
         off._enable.v=2;
         off.init();
@@ -212,11 +198,11 @@ int main() {
         feed(true);
         assert(!target.sent);
         for(int i=0;i<1000;i++) {feed(true);}
-        assert(target.sent==1000 && off._off_queued==1000 && !off._off_failed);
+        assert(target.sent==1000 && driver.queued==1000 && !driver.failed);
         target.full=true;feed(true);target.full=false;
-        assert(off._off_failed==1 && target.sent==1000);
-        assert(off._can.tx_done==1000 && off._can.rx_frames==2105);
-        assert(off._can.trace_seq==3105 && off._can.gc.life==a[7]);
+        assert(driver.failed==1 && target.sent==1000);
+        assert(driver.tx_done==1000 && driver.rx_frames==2105);
+        assert(off._trace_seq==3105 && driver.gc.life==a[7]);
         target.off=true;feed(true);target.off=false;
         assert(!off._off_active && target.sent==1000);
         for(int i=0;i<8;i++){feed(false);}
@@ -230,7 +216,35 @@ int main() {
         for(int i=0;i<20;i++){feed(true);}
         assert(target.sent==before && unused.sent==initial);
     }
-    puts("PASS single Green OFF both ports, exact payload, 100 Hz, stale LIFE, bus-off, TX failure, RX only");
+    GVCP dual;
+    dual._off_tx.v=1;
+    dual.init();
+    auto step_dual=[&](unsigned inputs) {
+        tick+=10; ++a[7];
+        for (int i=0;i<2;i++) {
+            if (!(inputs & (1U<<i))) { continue; }
+            auto &q=mock_hal.can[i]->rx;
+            q.emplace_back(0x98ff11f0U,a,8);
+            q.emplace_back(0x98ff12f0U,b,8);
+            if(tick%100==0){q.emplace_back(0x98ff13f0U,c,8);}
+        }
+        dual.update(true,true);
+    };
+    for(int i=0;i<60;i++) {step_dual(1);}
+    assert(m.at("GC1_OFF")==1 && m.at("GC2_OFF")==0 && m.at("GC_PORT")==1);
+    const auto t1=other.sent, t2=bus.sent;
+    bus.rx.emplace_back(0x98ff13f0U,c,8);
+    step_dual(1);
+    assert(dual._conflict && !dual._off_active);
+    for(int i=0;i<50;i++){step_dual(3);}
+    assert(m.at("GC_BOTH")==1 && m.at("GC_PORT")==0 && m.at("GC_OFF")==0);
+    assert(other.sent==t1 && bus.sent==t2);
+    for(int i=0;i<80;i++){step_dual(2);}
+    assert(m.at("GC1_OFF")==0 && m.at("GC2_OFF")==1 && m.at("GC_PORT")==2);
+    assert(other.sent==t1 && bus.sent>t2 && m.at("GC2_TX")>0 && m.at("GC1_TX")>0);
+    for(int i=0;i<60;i++){step_dual(0);}
+    assert(m.at("GC_PORT")==0 && m.at("GC_OFF")==0 && m.at("GC_MASK")==0);
+    puts("PASS auto OFF: both ports independently, partial conflict, dual conflict, handover, timeout, RX only");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;

@@ -66,13 +66,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
 
 #ifdef GVCP_GREEN_RX
-    // @Param: CAN_PORT
-    // @DisplayName: Green monitor CAN port
-    // @Description: Select one physical CAN interface for the single-port OFF test at boot.
-    // @Values: 1:CAN1,2:CAN2
-    // @RebootRequired: True
-    AP_GROUPINFO("CAN_PORT", 13, GVCP, _can_port, 1),
-
+    // Index 13 reserved. Both ports are monitored irrespective of old CAN_PORT values.
     // @Param: OFF_TX
     // @DisplayName: Green OFF communication test
     // @Description: Permit only fixed disabled OFF frames on an isolated bench with fresh feedback. Set to zero to stop. Reboot to start.
@@ -93,20 +87,20 @@ void GVCP::init()
 #ifdef GVCP_GREEN_RX
     _enabled = true;
     _pedal_iq = false;
-    const int8_t port = _can_port.get();
     auto *mgr = AP_CANManager::get_singleton();
-    if (port < 1 || port > 2 || port > HAL_NUM_CAN_IFACES || !mgr) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: invalid port or CAN unavailable");
-        return;
+    AP_MX_CAN *ports[] = {&_can, &_can2};
+    for (uint8_t i = 0; i < 2; ++i) {
+        auto &driver = *ports[i];
+        driver.monitor_port = i + 1U;
+        driver.shared_seq = &_trace_seq;
+        if (!mgr || i >= HAL_NUM_CAN_IFACES ||
+            !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &driver, driver.monitor_port) ||
+            !driver.attached()) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN%u driver/protocol 15", unsigned(i+1));
+        }
     }
-    _can.monitor_port = port;
-    if (!mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, port) || !_can.attached()) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GC RX: check CAN%u driver/protocol 15", unsigned(port));
-        return;
-    }
-    _bound_port = port;
     _off_allowed = _off_tx.get() == 1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN OFF TEST CAN%u TX=%u", unsigned(port), unsigned(_off_allowed));
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN AUTO OFF TX=%u", unsigned(_off_allowed));
     return;
 #endif
     _enabled = _enable != 0;
@@ -475,18 +469,25 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     }
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
+    // Drain both queues before making a single decision for this 100 Hz slot.
     _can.update();
-    // Rover invokes this task at 100 Hz. Never replay missed slots.
+    _can2.update();
     const uint32_t sample_ms = AP_HAL::millis();
-    if (_off_tx.get() != 1 || _can_port.get() != _bound_port) {
+    if (_off_tx.get() != 1) {
         _off_allowed = false;
     }
-    _off_active = _off_allowed && _can.attached() && _can.gc.ready_for_off(sample_ms);
+    const bool seen1 = _can.gc.fresh_mask(sample_ms) != 0;
+    const bool seen2 = _can2.gc.fresh_mask(sample_ms) != 0;
+    _conflict = seen1 && seen2;
+    _bound_port = seen1 == seen2 ? 0 : (seen1 ? 1 : 2);
+    AP_MX_CAN &selected = _bound_port == 2 ? _can2 : _can;
+    _off_active = _off_allowed && _bound_port && _can.attached() && _can2.attached() &&
+                  selected.gc.ready_for_off(sample_ms);
     if (_off_active) {
-        if (_can.queue_green_off()) {
-            ++_off_queued;
+        if (selected.queue_green_off()) {
+            ++selected.queued;
         } else {
-            ++_off_failed;
+            ++selected.failed;
         }
     }
     report(sample_ms);
@@ -565,25 +566,36 @@ void GVCP::report(uint32_t now)
     }
     _last_report_ms = now;
 #ifdef GVCP_GREEN_RX
-    const auto &gc = _can.gc;
-    uint8_t mask = 0;
-    for (uint8_t i = 0; i < 3; i++) {
-        const int32_t age = gc.age(i, now);
-        if (age >= 0 && age <= (i == 2 ? 300 : 50)) {
-            mask |= 1U << i;
-        }
-    }
-    const bool live = gc.advanced && now - gc.change_ms <= 50U;
-    gcs().send_named_float("GC_TX", _can.tx_done);
-    gcs().send_named_float("GC_RXCNT", _can.rx_frames);
+    gcs().send_named_float("GC1_RX", _can.attached() ? 1 : 0);
+    gcs().send_named_float("GC1_MASK", _can.gc.fresh_mask(now));
+    gcs().send_named_float("GC1_LIVE", _can.gc.live(now) ? 1 : 0);
+    gcs().send_named_float("GC1_TX", _can.tx_done);
+    gcs().send_named_float("GC1_TXQ", _can.queued);
+    gcs().send_named_float("GC1_RXCNT", _can.rx_frames);
+    gcs().send_named_float("GC1_TXERR", _can.failed);
+    gcs().send_named_float("GC1_OFF", _off_active && _bound_port == 1 ? 1 : 0);
+    gcs().send_named_float("GC2_RX", _can2.attached() ? 1 : 0);
+    gcs().send_named_float("GC2_MASK", _can2.gc.fresh_mask(now));
+    gcs().send_named_float("GC2_LIVE", _can2.gc.live(now) ? 1 : 0);
+    gcs().send_named_float("GC2_TX", _can2.tx_done);
+    gcs().send_named_float("GC2_TXQ", _can2.queued);
+    gcs().send_named_float("GC2_RXCNT", _can2.rx_frames);
+    gcs().send_named_float("GC2_TXERR", _can2.failed);
+    gcs().send_named_float("GC2_OFF", _off_active && _bound_port == 2 ? 1 : 0);
+    gcs().send_named_float("GC_BOTH", _conflict ? 1 : 0);
+    const auto &selected = _bound_port == 2 ? _can2 : _can;
+    const AP_MX_CAN::Feedback empty {};
+    const auto &gc = _bound_port ? selected.gc : empty;
+    gcs().send_named_float("GC_TX", _can.tx_done + _can2.tx_done);
+    gcs().send_named_float("GC_RXCNT", _can.rx_frames + _can2.rx_frames);
     gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
     gcs().send_named_float("GC_OFF", _off_active ? 1 : 0);
-    gcs().send_named_float("GC_TXQ", _off_queued);
-    gcs().send_named_float("GC_TXERR", _off_failed);
+    gcs().send_named_float("GC_TXQ", _can.queued + _can2.queued);
+    gcs().send_named_float("GC_TXERR", _can.failed + _can2.failed);
     gcs().send_named_float("GC_PORT", _bound_port);
-    gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);
-    gcs().send_named_float("GC_MASK", mask);
-    gcs().send_named_float("GC_LIVE", live && (mask & 1U) ? 1 : 0);
+    gcs().send_named_float("GC_RX", _can.attached() && _can2.attached() ? 1 : 0);
+    gcs().send_named_float("GC_MASK", gc.fresh_mask(now));
+    gcs().send_named_float("GC_LIVE", gc.live(now) ? 1 : 0);
     gcs().send_named_float("GC_AGE1", gc.age(0, now));
     gcs().send_named_float("GC_AGE2", gc.age(1, now));
     gcs().send_named_float("GC_AGE3", gc.age(2, now));

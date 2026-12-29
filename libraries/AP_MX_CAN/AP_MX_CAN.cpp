@@ -97,11 +97,13 @@ void AP_MX_CAN::update()
             }
             ++rx_frames;
         }
-        ++trace_seq;
+        if (shared_seq != nullptr) {
+            ++(*shared_seq);
+        }
 #if defined(CONFIG_HAL_BOARD) && HAL_LOGGING_ENABLED
         const auto *bytes = frame.data;
         AP::logger().Write("GCAN", "TimeUS,Seq,Id,Port,Tx,Dlc,B0,B1,B2,B3,B4,B5,B6,B7",
-                           "QIIBBBBBBBBBBB", timestamp_us, trace_seq, raw_id,
+                           "QIIBBBBBBBBBBB", timestamp_us, shared_seq ? *shared_seq : 0U, raw_id,
                            monitor_port, unsigned(tx), frame.dlc, bytes[0], bytes[1],
                            bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
 #endif
