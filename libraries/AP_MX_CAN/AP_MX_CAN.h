@@ -2,7 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchSpeed.h"
-// This branch builds a dedicated monitor. Only host regression tests opt out.
+// This branch builds a dedicated OFF test. Only host regression tests opt out.
 #ifndef GVCP_K2_HOST_TEST
 #define GVCP_GREEN_RX 1
 #endif
@@ -17,6 +17,7 @@ public:
 
     void update();
 #ifdef GVCP_GREEN_RX
+    bool queue_green_off();
     uint8_t monitor_port = 0;
     struct Feedback {
         uint32_t stamp[3] {};
@@ -25,6 +26,10 @@ public:
         uint16_t volts = 0;
         uint32_t change_ms = 0;
         bool advanced = false;
+        bool ready_for_off(uint32_t now) const {
+            return seen == 7 && advanced && now - change_ms <= 50U &&
+                   now - stamp[0] <= 50U && now - stamp[1] <= 50U && now - stamp[2] <= 300U;
+        }
         int32_t age(uint8_t i, uint32_t now) const {
             if (!(seen & (1U << i))) { return -1; }
             const uint32_t dt = now - stamp[i];

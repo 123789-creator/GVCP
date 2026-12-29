@@ -68,10 +68,17 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 #ifdef GVCP_GREEN_RX
     // @Param: CAN_PORT
     // @DisplayName: Green monitor CAN port
-    // @Description: Select one physical CAN interface for the receive-only monitor at boot.
+    // @Description: Select one physical CAN interface for the single-port OFF test at boot.
     // @Values: 1:CAN1,2:CAN2
     // @RebootRequired: True
     AP_GROUPINFO("CAN_PORT", 13, GVCP, _can_port, 1),
+
+    // @Param: OFF_TX
+    // @DisplayName: Green OFF communication test
+    // @Description: Permit only fixed disabled OFF frames on an isolated bench with fresh feedback. Set to zero to stop. Reboot to start.
+    // @Values: 0:Receive only,1:OFF test
+    // @RebootRequired: True
+    AP_GROUPINFO("OFF_TX", 14, GVCP, _off_tx, 0),
 #endif
     AP_GROUPEND
 };
@@ -98,7 +105,8 @@ void GVCP::init()
         return;
     }
     _bound_port = port;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN RX ONLY CAN%u", unsigned(port));
+    _off_allowed = _off_tx.get() == 1;
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: GREEN OFF TEST CAN%u TX=%u", unsigned(port), unsigned(_off_allowed));
     return;
 #endif
     _enabled = _enable != 0;
@@ -294,6 +302,9 @@ const char *GVCP::controller_error() const
 // One source of truth for the local start request and the GCS explanation.
 const char *GVCP::prearm_error() const
 {
+#ifdef GVCP_GREEN_RX
+    return "Green OFF bench: drive locked";
+#endif
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     if (!_pedal_iq || _enable != 2) {
         return "STOP preview: check ENABLE and reboot";
@@ -465,7 +476,20 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
-    report(AP_HAL::millis());
+    // Rover invokes this task at 100 Hz. Never replay missed slots.
+    const uint32_t sample_ms = AP_HAL::millis();
+    if (_off_tx.get() != 1 || _can_port.get() != _bound_port) {
+        _off_allowed = false;
+    }
+    _off_active = _off_allowed && _can.attached() && _can.gc.ready_for_off(sample_ms);
+    if (_off_active) {
+        if (_can.queue_green_off()) {
+            ++_off_queued;
+        } else {
+            ++_off_failed;
+        }
+    }
+    report(sample_ms);
     return;
 #endif
     read_inputs(now);
@@ -550,6 +574,9 @@ void GVCP::report(uint32_t now)
         }
     }
     const bool live = gc.advanced && now - gc.change_ms <= 50U;
+    gcs().send_named_float("GC_OFF", _off_active ? 1 : 0);
+    gcs().send_named_float("GC_TXQ", _off_queued);
+    gcs().send_named_float("GC_TXERR", _off_failed);
     gcs().send_named_float("GC_PORT", _bound_port);
     gcs().send_named_float("GC_RX", _can.attached() ? 1 : 0);
     gcs().send_named_float("GC_MASK", mask);

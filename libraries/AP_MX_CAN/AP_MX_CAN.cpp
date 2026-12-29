@@ -33,6 +33,21 @@ void AP_MX_CAN::init(uint8_t, bool)
     // Serviced by the Rover scheduler, not a separate thread.
 }
 
+#ifdef GVCP_GREEN_RX
+bool AP_MX_CAN::queue_green_off()
+{
+    if (!attached() || !gc.ready_for_off(AP_HAL::millis())) {
+        return false;
+    }
+    // MCU protocol V.2 section 5.1. OFF, disabled, no active discharge.
+    // Intel offsets: zero rpm +12000, zero Nm +5000. N, no brake inputs.
+    const uint8_t data[8] {0x00, 0xE0, 0x2E, 0x88, 0x13, 0x00, 0x00, 0xFF};
+    const AP_HAL::CANFrame frame(AP_HAL::CANFrame::FlagEFF | 0x0CFF0103U, data, sizeof(data));
+    return _can_iface->send(frame, AP_HAL::micros64() + 2000U,
+                            AP_HAL::CANIface::AbortOnError) == 1;
+}
+#endif
+
 void AP_MX_CAN::update()
 {
     if (_can_iface == nullptr) {

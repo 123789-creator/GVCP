@@ -80,6 +80,15 @@ struct CANIface {
     }
     int send(const CANFrame &f,uint64_t,CanIOFlags){
 
+#ifndef GVCP_K2_HOST_TEST
+        assert(f.id==0x8CFF0103U && f.dlc==8 && f.data[0]==0);
+        assert((f.data[1]+256*f.data[2])==12000);
+        assert((f.data[3]+256*f.data[4])==5000);
+        assert(!f.data[5] && !f.data[6] && f.data[7]==255);
+        if (full) { return 0; }
+        ++sent;
+        return 1;
+#endif
         assert(f.dlc==8 && f.id==(sent%2?0x8c01f0d0U:0x8c01efd0U));
         assert(f.data[7]==uint8_t(sent/2));
         int iq=int(f.data[0])+256*int(f.data[1])-32000;
@@ -171,7 +180,46 @@ int main() {
     assert(m.at("GC_MASK")==0);
     v._can.send_stop(); v._can.send_iq_pair(25); v._can.poll_config();
     assert(!bus.sent);
-    puts("PASS Green port selection and CAN2 RX filter, decode, timeout and TX inhibit");
+    for (int port : {1,2}) {
+        GVCP off;
+        off._can_port.v=port;
+        off._off_tx.v=1;
+        off._enable.v=2;
+        off.init();
+        assert(!off.can_arm());
+        auto &target=*mock_hal.can[port-1];
+        const auto &unused=*mock_hal.can[2-port];
+        const unsigned initial=unused.sent;
+        auto feed=[&](bool advance){
+            tick+=10;
+            if(advance) {++a[7];}
+            target.rx.emplace_back(0x98ff11f0U,a,8);
+            target.rx.emplace_back(0x98ff12f0U,b,8);
+            if(tick%100==0) {target.rx.emplace_back(0x98ff13f0U,c,8);}
+            off.update(true,true);
+        };
+        tick+=100-tick%100;
+        tick-=10;
+        feed(true);
+        assert(!target.sent);
+        for(int i=0;i<1000;i++) {feed(true);}
+        assert(target.sent==1000 && off._off_queued==1000 && !off._off_failed);
+        target.full=true;feed(true);target.full=false;
+        assert(off._off_failed==1 && target.sent==1000);
+        target.off=true;feed(true);target.off=false;
+        assert(!off._off_active && target.sent==1000);
+        for(int i=0;i<8;i++){feed(false);}
+        assert(!off._off_active);
+        feed(true);
+        assert(off._off_active);
+        tick+=400;off.update(false,false);
+        assert(!off._off_active && m.at("GC_OFF")==0 && m.at("GC_TXERR")==1);
+        const unsigned before=target.sent;
+        off._off_tx.v=0;feed(true);off._off_tx.v=1;
+        for(int i=0;i<20;i++){feed(true);}
+        assert(target.sent==before && unused.sent==initial);
+    }
+    puts("PASS single Green OFF both ports, exact payload, 100 Hz, stale LIFE, bus-off, TX failure, RX only");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;
