@@ -13,6 +13,10 @@ public:
     GVCP();
 #ifdef GVCP_GREEN_RX
     bool remote_mode() const { return _remote_mode; }
+    bool sim_mode() const { return _mp_mode; }
+    void sim_input(uint16_t a,uint16_t b,uint16_t c,uint16_t d) {
+        if (_mp_mode && !_sim.blocked) { _sim.ingest(AP_HAL::millis(),a,b,c,d); }
+    }
     bool remote_valid() const { return _remote.valid; }
 #endif
 
@@ -45,6 +49,9 @@ private:
 #ifdef GVCP_GREEN_RX
     AP_Int8 _off_test;
     AP_Int8 _rc_preview;
+    AP_Int8 _mp_sim;
+    bool _mp_mode=false;
+    GreenSim _sim;
     GreenRemote _remote;
     bool _remote_mode=false;
     uint8_t _rc_page=0;

@@ -227,6 +227,30 @@ int main() {
     reboot._can.gc=v._can.gc;
     reboot.update(true,false);assert(!reboot._can.queued);
     puts("PASS OFF exact payload, 30s lockout, boot, timeout, gap, delay, TX failure");
+    GVCP sim;
+    sim._mp_sim.v=1; sim.init();
+    const unsigned before=bus.sent;
+    assert(sim.sim_mode() && !sim.can_arm());
+    auto mp=[&](int c3,int c6,int c7,int c8){
+        tick+=20;sim.sim_input(c3,c6,c7,c8);sim.update(true,false);
+    };
+    mp(2000,1000,2000,2000);assert(!sim._remote.permit);
+    mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);
+    for(int j=0;j<25;++j){mp(2000,1000,2000,2000);}
+    assert(sim._remote.demand==100 && m.at("GR_SIM")==1 && m.at("GR_REQ")==100);
+    mp(1500,1000,2000,2000);assert(!sim._remote.ramp);
+    mp(1000,1000,2000,2000);assert(!sim._remote.permit);
+    mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);mp(1000,1000,2000,2000);
+    assert(sim._remote.demand==-100);
+    tick+=150;sim.update(true,false);assert(!sim.remote_valid()&&!sim._remote.ramp);
+    mp(2000,1000,2000,2000);assert(!sim._remote.permit);
+    mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);mp(2000,2000,2000,2000);
+    assert(sim._remote.reason==6);
+    mp(1500,1000,1000,1000);assert(sim._remote.reason==8);
+    mp(1500,1000,1000,65535);assert(!sim.remote_valid());
+    sim._off_test.v=1;mp(1500,1000,1000,2000);
+    assert(sim._remote.reason==5 && bus.sent==before);
+    puts("PASS MP simulation and isolated telemetry");
     return 0;
 #endif
     v._enable.v=2; v._thr_min.v=0.8f; v._thr_max.v=4.8f;

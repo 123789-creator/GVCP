@@ -81,6 +81,12 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Values: 0:CAN monitor and optional OFF trial,1:CRSF preview
     // @RebootRequired: True
     AP_GROUPINFO("RC_PREV", 17, GVCP, _rc_preview, 0),
+    // @Param: MP_SIM
+    // @DisplayName: Mission Planner channel simulation
+    // @Description: Preview override packets only. Disable RC_PREV and OFF_TEST. No actuator requests.
+    // @Values: 0:Disabled,1:Simulation
+    // @RebootRequired: True
+    AP_GROUPINFO("MP_SIM", 18, GVCP, _mp_sim, 0),
 #endif
     AP_GROUPEND
 };
@@ -94,7 +100,8 @@ void GVCP::init()
 {
 #ifdef GVCP_GREEN_RX
     _enabled = true;
-    _remote_mode = _rc_preview.get() == 1;
+    _mp_mode = _mp_sim.get()==1;
+    _remote_mode = _mp_mode || _rc_preview.get()==1;
     _pedal_iq = false;
     auto *mgr = AP_CANManager::get_singleton();
     if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, 1) || !_can.attached()) {
@@ -102,7 +109,11 @@ void GVCP::init()
         return;
     }
     _bound_port = 1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 CRSF PREVIEW BUILD");
+    if (_mp_mode) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: MP SIM ONLY - drive locked");
+    } else {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 CRSF PREVIEW BUILD");
+    }
     return;
 #endif
     _enabled = _enable != 0;
@@ -472,9 +483,19 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
-    if (_remote_mode) {
+    if (_mp_mode) {
+        if (_mp_sim.get()!=1 || _rc_preview.get()!=0 || _off_test.get()!=0 || output_enabled) {
+            _remote.lost(5);
+            _sim=GreenSim{};
+        } else if (_sim.expired(now)) {
+            _remote.lost(2);
+            _sim=GreenSim{};
+        } else {
+            _remote.poll(_sim,now,manual_mode,false,true);
+        }
+    } else if (_remote_mode) {
 #if !defined(GVCP_OFF_MOCK) && AP_RCPROTOCOL_ENABLED
-        if (hal.rcin && _rc_preview.get()==1 && _off_test.get()==0) {
+        if (hal.rcin && _mp_sim.get()==0 && _rc_preview.get()==1 && _off_test.get()==0) {
             _remote.poll(*hal.rcin, now, manual_mode, AP::RC().failsafe_active());
         } else {
             _remote.lost(5);
@@ -483,7 +504,7 @@ void GVCP::update(bool manual_mode, bool output_enabled)
         _remote.lost(5);
 #endif
     } else {
-        _can.service_off(_rc_preview.get()==0 ? _off_test.get() : -1, AP_HAL::millis());
+        _can.service_off(_mp_sim.get()==0 && _rc_preview.get()==0 ? _off_test.get() : -1, AP_HAL::millis());
     }
     report(AP_HAL::millis());
     return;
@@ -557,6 +578,7 @@ uint16_t GVCP::blocks() const
 void GVCP::report(uint32_t now)
 {
 #ifdef GVCP_GREEN_RX
+    if (_remote_mode && now-_last_report_ms<200) { return; }
     // RC preview values are simulated input targets, never controller feedback.
     if (_remote_mode && now - _last_report_ms >= 200) {
         gcs().send_named_float("GR_OK", _remote.valid);
@@ -574,6 +596,15 @@ void GVCP::report(uint32_t now)
             gcs().send_named_float("GR_FRAMES", _remote.frames);
             gcs().send_named_float("GR_RESET", _remote.resets);
         }
+    }
+    if (_remote_mode) {
+        _last_report_ms=now;
+        gcs().send_named_float("GR_SIM", _mp_mode ? 1 : 0);
+        gcs().send_named_float("GC_RXCNT", _can.rx_frames);
+        gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
+        gcs().send_named_float("GC_CODE", _can.gc.code);
+        gcs().send_named_float("GC_RPM", _can.gc.rpm);
+        return;
     }
     // Interleave details with the existing 5 Hz status packet group.
     if (now - _last_report_ms >= 90 && now - _last_report_ms < 200 && now - _detail_ms >= 180) {

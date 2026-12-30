@@ -803,6 +803,20 @@ MAV_RESULT GCS_MAVLINK_Rover::handle_command_int_do_reposition(const mavlink_com
 
 void GCS_MAVLINK_Rover::handle_message(const mavlink_message_t &msg)
 {
+#ifdef GVCP_GREEN_RX
+    if (rover.g2.gvcp.sim_mode() && msg.msgid==MAVLINK_MSG_ID_RC_CHANNELS_OVERRIDE) {
+        // Consume only for bench preview. Never forward to the vehicle RC override handler.
+        if (msg.sysid==sysid_my_gcs()) {
+            mavlink_rc_channels_override_t packet;
+            mavlink_msg_rc_channels_override_decode(&msg,&packet);
+            if (packet.target_system==mavlink_system.sysid &&
+                (packet.target_component==0 || packet.target_component==mavlink_system.compid)) {
+                rover.g2.gvcp.sim_input(packet.chan3_raw,packet.chan6_raw,packet.chan7_raw,packet.chan8_raw);
+            }
+        }
+        return;
+    }
+#endif
     switch (msg.msgid) {
 
     case MAVLINK_MSG_ID_SET_ATTITUDE_TARGET:
