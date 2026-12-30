@@ -232,7 +232,9 @@ int main() {
     const unsigned before=bus.sent;
     assert(sim.sim_mode() && !sim.can_arm());
     auto mp=[&](int c3,int c6,int c7,int c8){
-        tick+=20;sim.sim_input(c3,c6,c7,c8);sim.update(true,false);
+        uint16_t values[16]{};
+        values[2]=c3; values[5]=c6; values[6]=c7; values[7]=c8;
+        tick+=20;sim.sim_input(values);sim.update(true,false);
     };
     mp(2000,1000,2000,2000);assert(!sim._remote.permit);
     mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);
@@ -256,7 +258,8 @@ int main() {
     mp(2000,1000,2000,2000);assert(!sim._remote.permit);
     mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);mp(2000,2000,2000,2000);
     assert(sim._remote.reason==6);
-    mp(1500,1000,1000,1000);assert(sim._remote.reason==8);
+    mp(1500,1000,1000,2000);
+    mp(1500,1000,1000,1000);assert(sim._remote.reason==8 && sim._remote.reset_request);
     mp(1500,1000,1000,65535);assert(!sim.remote_valid());
     sim._off_test.v=1;mp(1500,1000,1000,2000);
     assert(sim._remote.reason==5 && bus.sent==before);

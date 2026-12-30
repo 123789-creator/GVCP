@@ -2,43 +2,74 @@
 #include <stdint.h>
 #include <string.h>
 
-// No actuator access. Distinct source tags for physical and simulated input.
-class GreenSim {
-public:
-    void ingest(uint32_t ms,uint16_t c3,uint16_t c6,uint16_t c7,uint16_t c8) {
-        samples[2]=c3; samples[5]=c6; samples[6]=c7; samples[7]=c8;
-        stamp=ms;
-        if (c3<900 || c3>2100 || c6>1300 || c6<900 || c7<1700 || c7>2100 ||
-            c8<1700 || c8>2100 || (c3>=1460 && c3<=1540)) {
-            // Do not let a later packet overwrite a cancel before the next poll.
-            blocked=true;
-        }
-        fresh=true;
-    }
-    bool new_input() { const bool f=fresh; fresh=false; blocked=false; return f; }
-    const char *protocol() const { return "MP"; }
-    uint8_t num_channels() const { return 8; }
-    int16_t get_rx_link_quality() const { return -1; }
-    int read(uint16_t *out,int n) const { if (n<8) { return 0; } memcpy(out,samples,sizeof(samples));return 8; }
-    bool expired(uint32_t ms) const { return ms-stamp>=150U; }
-    bool blocked=false;
-private:
-    uint16_t samples[8]{};
-    bool fresh=false;
+// A snapshot in equivalent PWM microseconds. Zero means unavailable.
+// Only the adapters know about HAL or MAVLink wire representations.
+struct GreenRC {
+    enum class Source : uint8_t { NONE=0, HW_CRSF=1, SIM_MAVLINK=2 };
+    bool rc_valid=false;
+    uint16_t rc_ch[16]{};
+    Source rc_source=Source::NONE;
+    int16_t rc_lq=-1;
     uint32_t stamp=0;
 };
+
+class GreenInput {
+public:
+    // Preserve order within a scheduler tick. Overflow invalidates the
+    // whole batch so an overwritten revoke cannot restore permission.
+    GreenRC pending[4]{};
+    uint8_t count=0, error=0;
+    void flush() { count=error=0; }
+    void submit(GreenRC::Source src,uint32_t ms,const uint16_t *raw,uint8_t n,int16_t quality) {
+        if (error) { return; }
+        if (count>=4 || n<8 || n>16 || !raw) { error=4; return; }
+        if (src==GreenRC::Source::NONE || quality==0) { error=1; return; }
+        GreenRC f{};
+        f.rc_source=src;
+        f.rc_lq=quality;
+        f.stamp=ms;
+        for (uint8_t i=0; i<n; ++i) {
+            if (raw[i]>=900 && raw[i]<=2100) { f.rc_ch[i]=raw[i]; }
+        }
+        // Missing, released and ignored critical fields invalidate the frame.
+        if (!f.rc_ch[2] || !f.rc_ch[5] || !f.rc_ch[6] || !f.rc_ch[7]) {
+            error=4; return;
+        }
+        f.rc_valid=true;
+        pending[count++]=f;
+    }
+    void mavlink(uint32_t now,const uint16_t (&values)[16]) {
+        submit(GreenRC::Source::SIM_MAVLINK,now,values,16,-1);
+    }
+    template<class Receiver>
+    void hardware(Receiver &rx,uint32_t now,bool failsafe) {
+        const bool fresh=rx.new_input();
+        const char *name=rx.protocol();
+        const int16_t quality=rx.get_rx_link_quality();
+        const uint8_t n=rx.num_channels();
+        if (!name || strcmp(name,"CRSF") || failsafe || quality==0 || n<8) {
+            error=1; return;
+        }
+        if (!fresh) { return; }
+        uint16_t raw[16]{};
+        const uint8_t take=n>16 ? 16 : n;
+        if (rx.read(raw,take)!=take) { error=4; return; }
+        submit(GreenRC::Source::HW_CRSF,now,raw,take,quality);
+    }
+};
+
 class GreenRemote {
 public:
-    uint16_t ch[8]{};
-    bool valid=false, permit=false, reset_request=false;
+    GreenRC rc;
+    bool permit=false, reset_request=false, revoked=false;
+    int16_t throttle=0; // -1000..1000, signed normalized stick after deadband
     int16_t demand=0, ramp=0;
     uint8_t reason=1;
-    int16_t link=-1;
     uint32_t frames=0, resets=0;
 
     // Preview only. No CAN TX or actuator path. Keep permission distinct
     // from a nonzero shadow request and from live feedback health.
-    bool active() const { return valid && permit && demand!=0; }
+    bool active() const { return rc.rc_valid && permit && demand!=0; }
     template<class Feedback>
     static uint8_t can_check(const Feedback &g,bool attached,uint32_t now) {
         uint8_t mask=0;
@@ -61,81 +92,97 @@ public:
         reason=why;
     }
     void lost(uint8_t why) {
-        valid=false;
+        rc=GreenRC{};
         reset_request=false;
-        link=-1;
-        memset(ch,0,sizeof(ch));
+        reset_ready=false;
+        throttle=0;
         clear(why);
     }
-    template<class Receiver>
-    void poll(Receiver &rx,uint32_t now,bool manual,bool failsafe,bool sim=false) {
-        const bool fresh=rx.new_input();
-        const char *protocol=rx.protocol();
-        link=rx.get_rx_link_quality();
-        if (!protocol || strcmp(protocol,sim?"MP":"CRSF") || rx.num_channels()<8 || failsafe || link==0) {
-            lost(1); return;
-        }
-        if (now-last_tick>40U || now-last_rx>=150U) {
-            lost(2);
-        }
+    // One consumer for both transports. No transport-specific control rules.
+    void update(GreenInput &in,uint32_t now,bool manual) {
+        reset_request=false;
+        const bool gap=now-last_tick>40U;
         last_tick=now;
-        if (!manual) {
-            clear(3);
+        if (in.error) {
+            lost(in.error);
+        } else {
+            if (gap || !rc.rc_valid || now-rc.stamp>=150U) { lost(2); }
+            if (rc.rc_valid && !manual) { clear(3); }
+            // CH6 wins even over a reset earlier in the same batch.
+            uint8_t first=0;
+            for (uint8_t i=0;i<in.count;i++) {
+                if (in.pending[i].rc_ch[5]>1300) { first=i; break; }
+            }
+            for (uint8_t i=first;i<in.count;i++) {
+                const GreenRC &next=in.pending[i];
+                if (!next.rc_valid || now-next.stamp>=150U) { lost(2); break; }
+                if (rc.rc_valid && rc.rc_source!=next.rc_source) { lost(5); break; }
+                rc=next;
+                ++frames;
+                consume(manual);
+                // No later frame may countermand a reset or cancellation
+                // in the same tick. Re-priming needs a subsequent tick.
+                if (reason==6 || reason==8 || reason==9) { break; }
+            }
         }
-        if (fresh) {
-            if (rx.read(ch,8)!=8 || !range(ch[2]) || !range(ch[5]) ||
-                !range(ch[6]) || !range(ch[7])) {
-                lost(4); return;
-            }
-            ++frames;
-            last_rx=now;
-            valid=true;
-            if (ch[7]<1700) {
-                if (!reset_request) { ++resets; }
-                reset_request=true;
-                clear(8); return;
-            }
-            reset_request=false;
-            if (!manual) { clear(3); return; }
-            if (ch[5]>1300) { clear(6); return; }
-            const int offset=int(ch[2])-1500;
-            const int mag=offset<0?-offset:offset;
-            const bool centered=mag<=40;
-            // The low-to-high transition must occur while continuously
-            // centered. A return after motion consumes that permission.
-            if (ch[6]<=1300) {
-                clear(7);
-                primed=centered;
-                return;
-            }
-            // A physical switch can traverse its intermediate position.
-            if (ch[6]<1700 && primed && centered && !permit) { return; }
-            if (ch[6]<1700 || (!permit && (!primed || !centered))) {
-                clear(7); return;
-            }
-            primed=false;
-            permit=true;
-            reason=0;
-            if (centered) {
-                if (direction!=0) { clear(7); }
-                demand=ramp=0;
-                return;
-            }
-            const int sign=offset>0?1:-1;
-            if (direction && direction!=sign) {
-                clear(9); return;
-            }
-            direction=sign;
-            // Signed RPM, 100 rpm simulation ceiling, no K2 current mapping.
-            demand=sign*(mag>=500?100:1+(mag-41)*99/459);
-        }
-        if (!valid || !permit) { return; }
+        in.flush();
+        if (!rc.rc_valid || !permit) { return; }
         if (ramp<demand) { ++ramp; }
         else if (ramp>demand) { --ramp; }
     }
 private:
-    bool primed=false;
+    bool primed=false, reset_ready=false;
     int8_t direction=0;
-    uint32_t last_tick=0, last_rx=0;
-    static bool range(uint16_t v) { return v>=900 && v<=2100; }
+    uint32_t last_tick=0;
+
+    void consume(bool manual) {
+        const uint16_t *ch=rc.rc_ch;
+        const int offset=int(ch[2])-1500;
+        const int mag=offset<0 ? -offset : offset;
+        const bool centered=mag<=40;
+        const int sign=offset>0 ? 1 : -1;
+        throttle=centered ? 0 : sign*(mag>=500 ? 1000 : (mag-40)*1000/460);
+        const bool stop_request=ch[7]<1700;
+        const bool falling=reset_ready && stop_request;
+        reset_ready=!stop_request;
+        if (ch[5]>1300) {
+            reset_ready=false;
+            revoked=true;
+            clear(6); return;
+        }
+        if (stop_request) {
+            clear(8);
+            if (falling && centered && manual && !revoked) {
+                reset_request=true;
+                ++resets;
+            }
+            return;
+        }
+        if (!manual) { clear(3); return; }
+        if (revoked) {
+            if (!centered || ch[6]>1300) { clear(6); return; }
+            revoked=false;
+        }
+        if (ch[6]<=1300) {
+            clear(7);
+            primed=centered;
+            return;
+        }
+        if (ch[6]<1700 && primed && centered && !permit) { return; }
+        if (ch[6]<1700 || (!permit && (!primed || !centered))) {
+            clear(7); return;
+        }
+        primed=false;
+        permit=true;
+        reason=0;
+        if (centered) {
+            if (direction!=0) { clear(7); }
+            demand=ramp=0;
+            return;
+        }
+        if (direction && direction!=sign) { clear(9); return; }
+        direction=sign;
+        // Preserve R2's signed 1..100 rpm preview at all stick positions.
+        demand=sign*(mag>=500 ? 100 : 1+(mag-41)*99/459);
+    }
 };

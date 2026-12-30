@@ -102,7 +102,7 @@ void GVCP::init()
     _enabled = true;
     _mp_mode = _mp_sim.get()==1;
     _remote_mode = _mp_mode || _rc_preview.get()==1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 LOCK R2 - center revokes");
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 LOCK R3 - unified RC16");
     _pedal_iq = false;
     auto *mgr = AP_CANManager::get_singleton();
     if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, 1) || !_can.attached()) {
@@ -484,26 +484,23 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
-    if (_mp_mode) {
-        if (_mp_sim.get()!=1 || _rc_preview.get()!=0 || _off_test.get()!=0 || output_enabled) {
-            _remote.lost(5);
-            _sim=GreenSim{};
-        } else if (_sim.expired(now)) {
-            _remote.lost(2);
-            _sim=GreenSim{};
-        } else {
-            _remote.poll(_sim,now,manual_mode,false,true);
-        }
-    } else if (_remote_mode) {
+    if (_remote_mode) {
+        const bool configured=_mp_sim.get()==(_mp_mode ? 1 : 0) &&
+                              _rc_preview.get()==(_mp_mode ? 0 : 1);
+        if (!configured || output_enabled || _off_test.get()!=0) {
+            _input.error=5;
+        } else if (!_mp_mode) {
 #if !defined(GVCP_OFF_MOCK) && AP_RCPROTOCOL_ENABLED
-        if (!output_enabled && hal.rcin && _mp_sim.get()==0 && _rc_preview.get()==1 && _off_test.get()==0) {
-            _remote.poll(*hal.rcin, now, manual_mode, AP::RC().failsafe_active());
-        } else {
-            _remote.lost(5);
-        }
+            if (hal.rcin) {
+                _input.hardware(*hal.rcin,now,AP::RC().failsafe_active());
+            } else {
+                _input.error=5;
+            }
 #else
-        _remote.lost(5);
+            _input.error=5;
 #endif
+        }
+        _remote.update(_input,now,manual_mode);
     } else {
         _can.service_off(_mp_sim.get()==0 && _rc_preview.get()==0 ? _off_test.get() : -1, AP_HAL::millis());
     }
@@ -582,18 +579,18 @@ void GVCP::report(uint32_t now)
     if (_remote_mode && now-_last_report_ms<200) { return; }
     // RC preview values are simulated input targets, never controller feedback.
     if (_remote_mode && now - _last_report_ms >= 200) {
-        gcs().send_named_float("GR_OK", _remote.valid);
+        gcs().send_named_float("GR_OK", remote_input().rc_valid);
         gcs().send_named_float("GR_PERMIT", _remote.permit);
         gcs().send_named_float("GR_REQ", _remote.demand);
         gcs().send_named_float("GR_RAMP", _remote.ramp);
         gcs().send_named_float("GR_WHY", _remote.reason);
         if ((_rc_page++ & 1U)==0) {
-            gcs().send_named_float("GR_CH3", _remote.ch[2]);
-            gcs().send_named_float("GR_CH6", _remote.ch[5]);
-            gcs().send_named_float("GR_CH7", _remote.ch[6]);
-            gcs().send_named_float("GR_CH8", _remote.ch[7]);
+            gcs().send_named_float("GR_CH3", remote_input().rc_ch[2]);
+            gcs().send_named_float("GR_CH6", remote_input().rc_ch[5]);
+            gcs().send_named_float("GR_CH7", remote_input().rc_ch[6]);
+            gcs().send_named_float("GR_CH8", remote_input().rc_ch[7]);
         } else {
-            gcs().send_named_float("GR_LQ", _remote.link);
+            gcs().send_named_float("GR_LQ", remote_input().rc_lq);
             gcs().send_named_float("GR_FRAMES", _remote.frames);
             gcs().send_named_float("GR_RESET", _remote.resets);
             gcs().send_named_float("GR_ACTIVE", _remote.active() ? 1 : 0);
@@ -604,7 +601,7 @@ void GVCP::report(uint32_t now)
         _last_report_ms=now;
         gcs().send_named_float("GR_SIM", _mp_mode ? 1 : 0);
         gcs().send_named_float("GC_RXCNT", _can.rx_frames);
-        gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
+        gcs().send_named_float("GR_SRC", uint8_t(remote_input().rc_source));
         gcs().send_named_float("GC_CODE", _can.gc.code);
         gcs().send_named_float("GC_CHECK", GreenRemote::can_check(_can.gc,_can.attached(),now));
         gcs().send_named_float("GC_RPM", _can.gc.rpm);
