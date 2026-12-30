@@ -102,6 +102,7 @@ void GVCP::init()
     _enabled = true;
     _mp_mode = _mp_sim.get()==1;
     _remote_mode = _mp_mode || _rc_preview.get()==1;
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 LOCK R2 - center revokes");
     _pedal_iq = false;
     auto *mgr = AP_CANManager::get_singleton();
     if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, 1) || !_can.attached()) {
@@ -495,7 +496,7 @@ void GVCP::update(bool manual_mode, bool output_enabled)
         }
     } else if (_remote_mode) {
 #if !defined(GVCP_OFF_MOCK) && AP_RCPROTOCOL_ENABLED
-        if (hal.rcin && _mp_sim.get()==0 && _rc_preview.get()==1 && _off_test.get()==0) {
+        if (!output_enabled && hal.rcin && _mp_sim.get()==0 && _rc_preview.get()==1 && _off_test.get()==0) {
             _remote.poll(*hal.rcin, now, manual_mode, AP::RC().failsafe_active());
         } else {
             _remote.lost(5);
@@ -595,6 +596,8 @@ void GVCP::report(uint32_t now)
             gcs().send_named_float("GR_LQ", _remote.link);
             gcs().send_named_float("GR_FRAMES", _remote.frames);
             gcs().send_named_float("GR_RESET", _remote.resets);
+            gcs().send_named_float("GR_ACTIVE", _remote.active() ? 1 : 0);
+            gcs().send_named_float("GR_LOCK", 1);
         }
     }
     if (_remote_mode) {
@@ -603,6 +606,7 @@ void GVCP::report(uint32_t now)
         gcs().send_named_float("GC_RXCNT", _can.rx_frames);
         gcs().send_named_float("GC_LOG", _can.log_ready() ? 1 : 0);
         gcs().send_named_float("GC_CODE", _can.gc.code);
+        gcs().send_named_float("GC_CHECK", GreenRemote::can_check(_can.gc,_can.attached(),now));
         gcs().send_named_float("GC_RPM", _can.gc.rpm);
         return;
     }

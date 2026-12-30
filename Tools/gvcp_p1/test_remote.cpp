@@ -25,7 +25,17 @@ int main(){
     enable();rx.data[2]=1540;tick();assert(!r.demand);
     rx.data[2]=2000;tick();assert(r.demand==100 && r.ramp==1);
     rx.data[2]=1500;tick();assert(!r.demand && !r.ramp);
+    assert(!r.active()&&!r.permit&&r.reason==7);
+    rx.data[2]=2000;tick();assert(!r.permit&&!r.demand);
+    enable();rx.data[2]=2000;tick();assert(r.active());
     rx.data[2]=1000;tick();assert(!r.permit&&r.reason==9);
+    rx=Receiver{};tick();rx.data[6]=1500;tick();assert(!r.permit);
+    rx.data[6]=2000;tick();assert(r.permit);
+    rx.data[2]=1459;tick();assert(r.active() && r.demand==-1);
+    rx.data[2]=1460;tick();assert(!r.permit && !r.ramp);
+    rx.data[2]=1459;tick();assert(!r.active());
+    enable();rx.data[2]=1541;tick();assert(r.active() && r.demand==1);
+    rx.data[2]=1540;tick();assert(!r.permit && !r.ramp);
     enable();rx.data[2]=1000;tick();assert(r.demand==-100&&r.ramp==-1);
     rx.data[5]=1500;tick();assert(!r.permit&&!r.demand&&r.reason==6);
     rx.data[5]=1000;tick();assert(!r.permit);

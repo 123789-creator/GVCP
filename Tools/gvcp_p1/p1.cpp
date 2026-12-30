@@ -238,7 +238,17 @@ int main() {
     mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);
     for(int j=0;j<25;++j){mp(2000,1000,2000,2000);}
     assert(sim._remote.demand==100 && m.at("GR_SIM")==1 && m.at("GR_REQ")==100);
-    mp(1500,1000,2000,2000);assert(!sim._remote.ramp);
+    assert(sim._remote.active() && m.at("GR_LOCK")==1);
+    mp(1500,1000,2000,2000);assert(!sim._remote.ramp && !sim._remote.permit);
+    mp(2000,1000,2000,2000);assert(!sim._remote.active());
+    AP_MX_CAN::Feedback gc{};
+    gc.seen=7;gc.state=1;gc.advanced=true;
+    gc.change_ms=gc.stamp[0]=gc.stamp[1]=uint32_t(0)-40U;
+    gc.stamp[2]=uint32_t(0)-290U;
+    assert(GreenRemote::can_check(gc,true,10)==0);
+    assert(GreenRemote::can_check(gc,true,11)==30);
+    gc.code=89;gc.state=0;
+    assert(GreenRemote::can_check(gc,false,10)==97);
     mp(1000,1000,2000,2000);assert(!sim._remote.permit);
     mp(1500,1000,1000,2000);mp(1500,1000,2000,2000);mp(1000,1000,2000,2000);
     assert(sim._remote.demand==-100);

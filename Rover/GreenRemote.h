@@ -19,7 +19,7 @@ public:
     const char *protocol() const { return "MP"; }
     uint8_t num_channels() const { return 8; }
     int16_t get_rx_link_quality() const { return -1; }
-    int read(uint16_t *out,int n) const { memcpy(out,samples,sizeof(samples));return n; }
+    int read(uint16_t *out,int n) const { if (n<8) { return 0; } memcpy(out,samples,sizeof(samples));return 8; }
     bool expired(uint32_t ms) const { return ms-stamp>=150U; }
     bool blocked=false;
 private:
@@ -36,6 +36,23 @@ public:
     int16_t link=-1;
     uint32_t frames=0, resets=0;
 
+    // Preview only. No CAN TX or actuator path. Keep permission distinct
+    // from a nonzero shadow request and from live feedback health.
+    bool active() const { return valid && permit && demand!=0; }
+    template<class Feedback>
+    static uint8_t can_check(const Feedback &g,bool attached,uint32_t now) {
+        uint8_t mask=0;
+        if (!attached) { mask |= 1; }
+        for (uint8_t i=0;i<3;i++) {
+            if (!(g.seen & (1U<<i)) || now-g.stamp[i]>(i==2 ? 300U : 50U)) {
+                mask |= 2U<<i;
+            }
+        }
+        if (!g.advanced || now-g.change_ms>50U) { mask |= 16; }
+        if (g.level || g.count || g.code) { mask |= 32; }
+        if (g.state!=1 && g.state!=2 && g.state!=4 && g.state!=6) { mask |= 64; }
+        return mask;
+    }
     void clear(uint8_t why) {
         permit=false;
         primed=false;
@@ -46,6 +63,7 @@ public:
     void lost(uint8_t why) {
         valid=false;
         reset_request=false;
+        link=-1;
         memset(ch,0,sizeof(ch));
         clear(why);
     }
@@ -83,11 +101,15 @@ public:
             const int offset=int(ch[2])-1500;
             const int mag=offset<0?-offset:offset;
             const bool centered=mag<=40;
+            // The low-to-high transition must occur while continuously
+            // centered. A return after motion consumes that permission.
             if (ch[6]<=1300) {
                 clear(7);
                 primed=centered;
                 return;
             }
+            // A physical switch can traverse its intermediate position.
+            if (ch[6]<1700 && primed && centered && !permit) { return; }
             if (ch[6]<1700 || (!permit && (!primed || !centered))) {
                 clear(7); return;
             }
@@ -95,8 +117,8 @@ public:
             permit=true;
             reason=0;
             if (centered) {
+                if (direction!=0) { clear(7); }
                 demand=ramp=0;
-                // Require a fresh neutral low/high permit sequence for reversal.
                 return;
             }
             const int sign=offset>0?1:-1;
