@@ -1,4 +1,7 @@
 #include "GVCP.h"
+#if defined(GVCP_GREEN_RX) && !defined(GVCP_OFF_MOCK)
+#include <AP_RCProtocol/AP_RCProtocol.h>
+#endif
 
 #include <AP_Math/AP_Math.h>
 #include <GCS_MAVLink/GCS.h>
@@ -72,6 +75,12 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Description: After boot select zero then one for a 30 second disabled-neutral test. Never enables drive. Return to zero to cancel.
     // @Values: 0:Monitor,1:Request one OFF trial
     AP_GROUPINFO("OFF_TEST", 16, GVCP, _off_test, 0),
+    // @Param: RC_PREV
+    // @DisplayName: Native CRSF bench preview
+    // @Description: Preview only. Locks out CAN requests. Select before reboot.
+    // @Values: 0:CAN monitor and optional OFF trial,1:CRSF preview
+    // @RebootRequired: True
+    AP_GROUPINFO("RC_PREV", 17, GVCP, _rc_preview, 0),
 #endif
     AP_GROUPEND
 };
@@ -85,6 +94,7 @@ void GVCP::init()
 {
 #ifdef GVCP_GREEN_RX
     _enabled = true;
+    _remote_mode = _rc_preview.get() == 1;
     _pedal_iq = false;
     auto *mgr = AP_CANManager::get_singleton();
     if (!mgr || !mgr->register_driver(AP_CAN::Protocol::MX_CAN, &_can, 1) || !_can.attached()) {
@@ -92,7 +102,7 @@ void GVCP::init()
         return;
     }
     _bound_port = 1;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 MONITOR + OFF TEST");
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: CAN1 CRSF PREVIEW BUILD");
     return;
 #endif
     _enabled = _enable != 0;
@@ -462,7 +472,19 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     const uint32_t now = AP_HAL::millis();
 #ifdef GVCP_GREEN_RX
     _can.update();
-    _can.service_off(_off_test.get(), AP_HAL::millis());
+    if (_remote_mode) {
+#if !defined(GVCP_OFF_MOCK) && AP_RCPROTOCOL_ENABLED
+        if (hal.rcin && _rc_preview.get()==1 && _off_test.get()==0) {
+            _remote.poll(*hal.rcin, now, manual_mode, AP::RC().failsafe_active());
+        } else {
+            _remote.lost(5);
+        }
+#else
+        _remote.lost(5);
+#endif
+    } else {
+        _can.service_off(_rc_preview.get()==0 ? _off_test.get() : -1, AP_HAL::millis());
+    }
     report(AP_HAL::millis());
     return;
 #endif
@@ -535,6 +557,24 @@ uint16_t GVCP::blocks() const
 void GVCP::report(uint32_t now)
 {
 #ifdef GVCP_GREEN_RX
+    // RC preview values are simulated input targets, never controller feedback.
+    if (_remote_mode && now - _last_report_ms >= 200) {
+        gcs().send_named_float("GR_OK", _remote.valid);
+        gcs().send_named_float("GR_PERMIT", _remote.permit);
+        gcs().send_named_float("GR_REQ", _remote.demand);
+        gcs().send_named_float("GR_RAMP", _remote.ramp);
+        gcs().send_named_float("GR_WHY", _remote.reason);
+        if ((_rc_page++ & 1U)==0) {
+            gcs().send_named_float("GR_CH3", _remote.ch[2]);
+            gcs().send_named_float("GR_CH6", _remote.ch[5]);
+            gcs().send_named_float("GR_CH7", _remote.ch[6]);
+            gcs().send_named_float("GR_CH8", _remote.ch[7]);
+        } else {
+            gcs().send_named_float("GR_LQ", _remote.link);
+            gcs().send_named_float("GR_FRAMES", _remote.frames);
+            gcs().send_named_float("GR_RESET", _remote.resets);
+        }
+    }
     // Interleave details with the existing 5 Hz status packet group.
     if (now - _last_report_ms >= 90 && now - _last_report_ms < 200 && now - _detail_ms >= 180) {
         _detail_ms = now;

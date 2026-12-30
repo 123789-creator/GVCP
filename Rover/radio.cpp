@@ -128,6 +128,15 @@ void Rover::rudder_arm_disarm_check()
 void Rover::read_radio()
 {
     if (g2.gvcp.enabled()) {
+#ifdef GVCP_GREEN_RX
+        if (g2.gvcp.remote_mode()) {
+            // GVCP is the single consumer of physical HAL input.
+            const bool lost = !g2.gvcp.remote_valid();
+            AP_Notify::flags.failsafe_radio = lost;
+            failsafe_trigger(FAILSAFE_EVENT_THROTTLE, "Radio", lost);
+            return;
+        }
+#endif
         // no RC input is used in GVCP local mode
         AP_Notify::flags.failsafe_radio = false;
         failsafe_trigger(FAILSAFE_EVENT_THROTTLE, "Radio", false);

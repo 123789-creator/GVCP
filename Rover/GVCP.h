@@ -6,10 +6,15 @@
 #include "GVPedalJump.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
+#include "GreenRemote.h"
 
 class GVCP {
 public:
     GVCP();
+#ifdef GVCP_GREEN_RX
+    bool remote_mode() const { return _remote_mode; }
+    bool remote_valid() const { return _remote.valid; }
+#endif
 
     void init();
     void update(bool manual_mode, bool output_enabled = false);
@@ -39,6 +44,10 @@ private:
 
 #ifdef GVCP_GREEN_RX
     AP_Int8 _off_test;
+    AP_Int8 _rc_preview;
+    GreenRemote _remote;
+    bool _remote_mode=false;
+    uint8_t _rc_page=0;
     uint8_t _bound_port = 0;
     uint32_t _detail_ms = 0;
 #endif
