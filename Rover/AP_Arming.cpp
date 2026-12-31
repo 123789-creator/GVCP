@@ -13,6 +13,12 @@ void AP_Arming_Rover::gvcp_monitor()
     if (!rover.g2.gvcp.pedal_iq()) {
         return;
     }
+    if (_gvcp_request == GVCPRequest::Boot &&
+        (armed || !rover.g2.gvcp.boot_auto_pending() ||
+         SRV_Channels::get_emergency_stop() || rover.failsafe.bits != 0 ||
+         (_boot_counting && !rover.g2.gvcp.can_arm()))) {
+        gvcp_cancel_restart();
+    }
     // STOP is queued by GVCP before this monitor runs. Never turn this
     // latch into an automatic retry, even if a K2 fault occurs as well.
     if (rover.g2.gvcp.pedal_trip()) {
@@ -50,7 +56,37 @@ void AP_Arming_Rover::gvcp_monitor()
 // Called at 1 Hz after the normal Rover pre-arm checks.
 void AP_Arming_Rover::gvcp_startup()
 {
+    if (_gvcp_request != GVCPRequest::Boot || !rover.g2.gvcp.boot_auto_pending()) {
+        return;
+    }
+    if (armed || rover.g2.gvcp.pedal_trip() || rover.control_mode != &rover.mode_manual ||
+        SRV_Channels::get_emergency_stop() || rover.failsafe.bits != 0) {
+        gvcp_cancel_restart();
+        return;
+    }
+    if (!AP_Notify::flags.pre_arm_check || !rover.g2.gvcp.can_arm()) {
+        if (_boot_counting) { gvcp_cancel_restart(); }
+        return;
+    }
+    const uint32_t now = AP_HAL::millis();
+    if (!_boot_counting) {
+        _boot_counting = true;
+        _boot_ready_ms = now;
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: auto arm pending in neutral");
+        return;
+    }
+    if (now - _boot_ready_ms < 2000U) {
+        return;
+    }
     gvcp_cancel_restart();
+    _boot_arm_call = true;
+    const bool ok = arm(Method::GVCP_LOCAL, true);
+    _boot_arm_call = false;
+    if (ok) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot armed, neutral STOP");
+    } else {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot arm failed, manual only");
+    }
 }
 
 bool AP_Arming_Rover::gvcp_output_enabled() const
@@ -199,7 +235,8 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
     if (rover.g2.gvcp.enabled() &&
         (!rover.g2.gvcp.pedal_iq() || !do_arming_checks || checks_to_perform == 0 ||
          arming_required() == Required::NO ||
-         method != Method::MAVLINK)) {
+         (method != Method::MAVLINK &&
+          !(method == Method::GVCP_LOCAL && _boot_arm_call && rover.g2.gvcp.can_arm())))) {
         return false;
     }
     if (rover.g2.gvcp.pedal_trip() &&

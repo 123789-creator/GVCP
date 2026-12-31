@@ -15,3 +15,8 @@ sed -n '/^    if (method == Method::MAVLINK && rover.g2.gvcp.pedal_trip()) {$/,/
 test -s "$tmp/jump_check.inc" && test -s "$tmp/jump_clear.inc"
 g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/curve.cpp -o "$tmp/curve"
 "$tmp/curve"
+g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/boot.cpp -o "$tmp/boot"
+for scenario in {0..20}; do
+    "$tmp/boot" "$scenario"
+done
+echo "PASS 21 boot scenarios including auto arm to +/-2100 RPM and release, neutral STOP, no delayed restart or fault retry"

@@ -78,6 +78,13 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Range: 50 750
     AP_GROUPINFO("SPD_ACC", 14, GVCP, _spd_acc, 750),
 
+    // @Param: AUTO_ARM
+    // @DisplayName: Checked one-shot arm at startup
+    // @Description: Request one normal arm within 30 seconds in Manual, stationary, neutral and idle. No fault retry.
+    // @Values: 0:Manual,1:Checked startup
+    // @RebootRequired: True
+    AP_GROUPINFO("AUTO_ARM", 15, GVCP, _auto_arm, 0),
+
     AP_GROUPEND
 };
 
@@ -90,6 +97,8 @@ void GVCP::init()
 {
     _enabled = _enable != 0;
     _pedal_speed = _enable == 2;
+    _boot_ms = AP_HAL::millis();
+    _boot_auto = _pedal_speed && _auto_arm == 1;
     if (!_enabled) {
         return;
     }
@@ -111,7 +120,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_speed) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v1 manual arm");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v2 boot arm=%u", unsigned(_boot_auto));
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -343,10 +352,26 @@ const char *GVCP::prearm_error() const
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
 void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enabled)
 {
+    const bool first_sample = _last_speed_ms == 0;
     const uint32_t elapsed = now - _last_speed_ms;
     _last_speed_ms = now;
-    if (_saved_max != _spd_max.get() || _saved_acc != _spd_acc.get() ||
-        !is_zero(_saved_iq - _iq_max.get()) || !is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v)) {
+    const bool changed = _saved_max != _spd_max.get() || _saved_acc != _spd_acc.get() ||
+        !is_zero(_saved_iq - _iq_max.get()) || !is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v);
+    if (_boot_auto) {
+        const bool pair = feedback_ok() && _can.pair_stopped();
+        if (_auto_arm != 1 || output_enabled || !manual_mode || now - _boot_ms >= 30000U ||
+            !speed_limits_valid() || pedal_trip() || _candidate != Gear::Neutral ||
+            (!first_sample && (changed || elapsed > 50U)) ||
+            _can.motor(0).faults || _can.motor(1).faults ||
+            fabsf(_can.motor(0).rpm) > 10 || fabsf(_can.motor(1).rpm) > 10 ||
+            (_boot_seen_pair && !pair) || (now - _boot_ms >= 500U && !boot_idle()) ||
+            _pedal_high || (_throttle_valid && !boot_idle())) {
+            _boot_auto = false;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot arm cancelled, manual only");
+        }
+        _boot_seen_pair |= pair;
+    }
+    if (changed) {
         if (output_enabled && !pedal_trip()) { _trip_window = 61; }
         _saved_max = _spd_max.get();
         _saved_acc = _spd_acc.get();
@@ -366,6 +391,7 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
         if (!_prearm_phase) { stop(); }
         _prearm_phase = true;
         _stop_queued = _can.send_speed_pair(0);
+        if (!_stop_queued) { _boot_auto = false; }
         if (!manual_mode || elapsed > 50 || !speed_limits_valid() || !_stop_queued ||
             _gear != Gear::Neutral || !feedback_ok() || !boot_idle() || !_can.pair_stopped()) {
             stop();

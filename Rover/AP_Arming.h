@@ -31,8 +31,11 @@ public:
     void gvcp_cancel_restart() { _gvcp_request = GVCPRequest::None; }
 
 private:
-    enum class GVCPRequest : uint8_t { Boot, FaultRecovery, None };
+    enum class GVCPRequest : uint8_t { Boot, None };
     GVCPRequest _gvcp_request = GVCPRequest::Boot;
+    bool _boot_counting = false;
+    bool _boot_arm_call = false;
+    uint32_t _boot_ready_ms = 0;
     const char *_gvcp_alarm = nullptr;
     uint32_t _gvcp_notice_ms = 0;
 
