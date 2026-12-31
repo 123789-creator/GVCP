@@ -51,7 +51,7 @@ int main() {
     arm.disarm(AP_Arming_Rover::Method::MAVLINK,true);
     start(true);run(-1,2250);assert(!step(100,100));assert(!arm.armed);
     puts("PASS lockout, neutral, manual arm, forward half/full, reverse, ramp, release, shift, wrong sign");
-    for(int fault=0;fault<10;fault++){
+    for(int fault=0;fault<9;fault++){
         start();analog.v=1.2f;
         for(int i=0;i<25;i++)step();
         assert(bus.last_rpm>0);
@@ -64,11 +64,29 @@ int main() {
         case 5:for(int i=0;i<205;i++)step();break;
         case 6:analog.v=4.1f;step();break;
         case 7:step(120,120,3,0,0,51);break;
-        case 8:for(int i=0;i<35;i++)step(500,110);break;
-        case 9:v._spd_max.v=300;step();v._spd_max.v=4500;break;
+        case 8:v._spd_max.v=300;step();v._spd_max.v=4500;break;
         }
         assert(!bus.last_rpm && !arm.armed && v.pedal_trip());
         idle();assert(!arm.armed);
     }
-    puts("PASS lost node, fault, rear TX failure, overspeed, Iq trip, stall, pedal jump, gap, split, parameter change, no auto-rearm");
+    puts("PASS lost node, fault, rear TX failure, overspeed, Iq trip, stall, pedal jump, gap, parameter change, no auto-rearm");
+    for(int sign:{1,-1}){
+        start(sign<0);
+        run(sign,2250);
+        for(int i=0;i<400;i++){
+            const int front=i<200?2600:1500;
+            const int rear=i<200?1500:2600;
+            assert(step(sign*front,sign*rear)==sign*2250);
+            assert(bus.front_cmd==sign*2250 && arm.armed && !v.pedal_trip());
+        }
+        analog.v=2.0f;
+        for(int i=0;i<100;i++){
+            assert(step(sign*2300,sign*2150)==sign*1500);
+            assert(bus.front_cmd==sign*1500);
+        }
+        analog.v=.83f;
+        assert(!step(sign*2200,sign*1600) && !bus.front_cmd);
+        arm.disarm(AP_Arming_Rover::Method::MAVLINK,true);
+    }
+    puts("PASS +/-2250 RPM with 1100 RPM mismatch for 4s, pedal roll-off +/-1500 at higher actual speeds, release STOP");
 }

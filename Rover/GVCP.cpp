@@ -123,7 +123,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_speed) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v4 boot arm=%u", unsigned(_boot_mode));
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v5 boot arm=%u", unsigned(_boot_mode));
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -211,7 +211,6 @@ void GVCP::reset_ramp()
 
 void GVCP::stop()
 {
-    _split = false;
     reset_ramp();
     _ready = false;
     _zero_timing = false;
@@ -503,15 +502,6 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
         fault = 63;
     } else if (in_gear && (front * direction < -10 || rear * direction < -10)) {
         fault = 64;
-    } else if (_ready && fabsf(front - rear) > 300) {
-        if (!_split) {
-            _split_ms = now;
-            _split = true;
-        } else if (now - _split_ms >= 300U) {
-            fault = 65;
-        }
-    } else {
-        _split = false;
     }
     if (fault && !pedal_trip()) { _trip_window = fault; }
     if (pedal_trip() || !in_gear) {
@@ -533,12 +523,11 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
     if (!_ready || demand < 100 || _latest_idle) {
         reset_ramp();
     } else {
-        // Avoid requesting a lower speed while rolling faster than demand.
+        // Both controllers track the same input-derived setpoint, including roll-off.
         // Both K2 units must independently enforce regen and current limits.
         const float delta = float(_spd_acc.get()) * float(elapsed) * 0.001f;
         _speed_ref = constrain_float(_speed_ref + delta, 0, demand);
-        if (_speed_ref >= 100 && front * direction <= _speed_ref + 50 &&
-            rear * direction <= _speed_ref + 50) {
+        if (_speed_ref >= 100) {
             request = direction * int16_t(_speed_ref + 0.5f);
         }
         if (request != 0 && (fabsf(front) <= 10 || fabsf(rear) <= 10)) {

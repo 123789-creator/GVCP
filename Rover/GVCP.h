@@ -64,8 +64,6 @@ private:
     int16_t _saved_acc = 0;
     float _saved_iq = 0;
     float _speed_ref = 0;
-    uint32_t _split_ms = 0;
-    bool _split = false;
     bool feedback_ok() const;
 
     uint32_t _button_ms = 0;
