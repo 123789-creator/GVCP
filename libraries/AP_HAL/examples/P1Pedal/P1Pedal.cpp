@@ -1,4 +1,5 @@
 #include <AP_HAL/AP_HAL.h>
+#include <hal.h>
 #include <AP_HAL_ChibiOS/CANIface.h>
 #if HAL_CANMANAGER_ENABLED
 #include <AP_CANManager/AP_CANManager.h>
