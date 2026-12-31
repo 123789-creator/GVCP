@@ -18,7 +18,11 @@ public:
     const char *controller_error() const;
     const char *prearm_error() const;
     bool can_arm() const { return prearm_error() == nullptr; }
-    bool boot_auto_pending() const { return _boot_auto && _auto_arm == 1; }
+    bool boot_auto_pending() const { return _boot_auto && _auto_arm == _boot_mode; }
+    uint8_t boot_failure() const { return _boot_failure; }
+    uint8_t arm_reason() const;
+    uint8_t drive_reason() const;
+    static const char *reason_text(uint8_t code);
     bool owns_driver(uint8_t index) const;
     void stop();
     bool pedal_trip() const { return _trip_window != 0; }
@@ -42,6 +46,13 @@ private:
     AP_Int8 _enable;
     AP_Int8 _auto_arm;
     bool _boot_auto = false;
+    int8_t _boot_mode = 0;
+    uint8_t _boot_failure = 0;
+    uint8_t limit_reason() const;
+    uint8_t feedback_reason() const;
+    AP_Int8 _sync;
+    bool _sync_enabled = false;
+    int16_t _trim = 0;
     bool _boot_seen_pair = false;
     uint32_t _boot_ms = 0;
     AP_Float _thr_min;

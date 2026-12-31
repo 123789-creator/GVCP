@@ -39,13 +39,13 @@ jobs:
           python3 -c 'from pathlib import Path; import struct; b=Path("firmware/AP_Bootloader.bin").read_bytes(); a=Path("firmware/ardurover.bin").read_bytes(); assert 8 <= len(b) <= 0x20000; assert 8 <= len(a) <= 0x1e0000; assert 0x08000000 <= (struct.unpack_from("<I", b, 4)[0] & ~1) < 0x08020000; assert 0x08020000 <= (struct.unpack_from("<I", a, 4)[0] & ~1) < 0x08200000; print("Flash size and reset vector checks passed")'
           printf 'AP_Bootloader.bin: 0x08000000\nardurover.bin: 0x08020000\n' > firmware/flash-addresses.txt
           python3 -c 'import json; p=json.load(open("firmware/ardurover.apj")); assert p["board_id"] == 2005, p["board_id"]; print("APJ board_id:", p["board_id"])'
-          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: P1 DUAL SPEED v2" in a'
+          python3 -c 'import base64,json,zlib,pathlib; p=json.load(open("firmware/ardurover.apj")); a=pathlib.Path("firmware/ardurover.bin").read_bytes(); assert zlib.decompress(base64.b64decode(p["image"]))==a and b"GVCP: P1 DUAL SPEED v3" in a'
           git rev-parse HEAD > firmware/source-commit.txt
-          printf '%s\n' 'P1 DUAL SPEED v2 | isolated bench | board 2005' 'Mode 2 requires explicit SPD_MAX and neutral. GVCP_AUTO_ARM=1 opts into one checked startup arm, default 0. Verify independent K2 current and regen limits, pedal redundancy and emergency shutdown. IQ_MAX only trips on measured feedback. No automatic restart. Use ardurover.apj.' > firmware/README.txt
+          printf '%s\n' 'P1 DUAL SPEED v3 | isolated bench | board 2005' 'Mode 2 requires explicit SPD_MAX and neutral. GVCP_AUTO_ARM=1 opts into one checked startup arm, 2 waits for neutral and released pedal before countdown, default 0. SYNC opt-in. Check GV_WHY and GV_CANCEL. Verify independent K2 current and regen limits, pedal redundancy and emergency shutdown. IQ_MAX only trips on measured feedback. No automatic restart. Use ardurover.apj.' > firmware/README.txt
           cd firmware
           sha256sum AP_Bootloader.bin ardurover.bin ardurover.apj > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: P1-Dual-Speed-Boot
+          name: P1-Dual-Speed-Diag
           path: firmware/
           if-no-files-found: error

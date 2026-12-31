@@ -37,6 +37,14 @@ private:
     bool _boot_arm_call = false;
     uint32_t _boot_ready_ms = 0;
     const char *_gvcp_alarm = nullptr;
+    uint8_t _cancel_code = 0;
+    uint8_t _why_code = 255;
+    uint8_t _reported_cancel = 255;
+    uint32_t _diag_ms = 0;
+    uint32_t _diag_repeat_ms = 0;
+    uint32_t _rover_report_ms = 0;
+    bool _rover_reported = false;
+    void report_gvcp(uint32_t now);
     uint32_t _gvcp_notice_ms = 0;
 
 protected:

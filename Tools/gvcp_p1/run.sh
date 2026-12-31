@@ -16,7 +16,7 @@ test -s "$tmp/jump_check.inc" && test -s "$tmp/jump_clear.inc"
 g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/curve.cpp -o "$tmp/curve"
 "$tmp/curve"
 g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/boot.cpp -o "$tmp/boot"
-for scenario in {0..20}; do
+for scenario in {0..28}; do
     "$tmp/boot" "$scenario"
 done
-echo "PASS 21 boot scenarios including auto arm to +/-2100 RPM and release, neutral STOP, no delayed restart or fault retry"
+echo "PASS 29 boot scenarios including auto arm to +/-2100 RPM and release, neutral STOP, diagnostics, wait mode and bidirectional trim, no delayed restart or fault retry"

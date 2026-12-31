@@ -81,9 +81,16 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Param: AUTO_ARM
     // @DisplayName: Checked one-shot arm at startup
     // @Description: Request one normal arm within 30 seconds in Manual, stationary, neutral and idle. No fault retry.
-    // @Values: 0:Manual,1:Checked startup
+    // @Values: 0:Manual,1:Strict startup,2:Wait for neutral and idle
     // @RebootRequired: True
     AP_GROUPINFO("AUTO_ARM", 15, GVCP, _auto_arm, 0),
+
+    // @Param: SYNC
+    // @DisplayName: Faster axle speed trim
+    // @Description: Reduce only the faster command above a 40 RPM difference. Bench verification required.
+    // @Values: 0:Equal targets,1:Reduce faster
+    // @RebootRequired: True
+    AP_GROUPINFO("SYNC", 16, GVCP, _sync, 0),
 
     AP_GROUPEND
 };
@@ -98,7 +105,10 @@ void GVCP::init()
     _enabled = _enable != 0;
     _pedal_speed = _enable == 2;
     _boot_ms = AP_HAL::millis();
-    _boot_auto = _pedal_speed && _auto_arm == 1;
+    _boot_mode = _auto_arm.get();
+    _sync_enabled = _sync == 1;
+    _boot_auto = _pedal_speed && (_boot_mode == 1 || _boot_mode == 2);
+    if (!_boot_auto) { _boot_failure = _boot_mode == 0 ? 1 : 48; }
     if (!_enabled) {
         return;
     }
@@ -120,7 +130,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_speed) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v2 boot arm=%u", unsigned(_boot_auto));
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v3 boot arm=%u", unsigned(_boot_mode));
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -200,6 +210,7 @@ void GVCP::read_inputs(uint32_t now)
 
 void GVCP::reset_ramp()
 {
+    _trim = 0;
     _speed_ref = 0;
     _target_current = 0;
     _target_rpm = 0;
@@ -243,30 +254,105 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 #endif
 }
 
-bool GVCP::speed_limits_valid() const
+const char *GVCP::reason_text(uint8_t code)
 {
-    return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400 &&
-           _spd_max >= 100 && _spd_max <= 4500 && _spd_acc >= 50 && _spd_acc <= 750 &&
-           _thr_min >= 0.9f && _thr_min <= 1.1f && _thr_max >= 3.5f && _thr_max <= 4.5f;
+    switch (code) {
+    case 0: return "checks OK";
+    case 1: return "AUTO_ARM off, manual only";
+    case 2: return "FWD selected, return N";
+    case 3: return "REV selected, return N";
+    case 4: return "gear conflict or unstable";
+    case 5: return "release pedal below THR_MIN";
+    case 6: return "pedal invalid, check wire";
+    case 7: return "pedal >=4.3V, check GND";
+    case 8: return "wait neutral idle 300ms";
+    case 9: return "pedal or gear pin missing";
+    case 10: return "both K2 offline";
+    case 11: return "K2 239 missing";
+    case 12: return "K2 240 missing";
+    case 13: return "K2 239 fault";
+    case 14: return "K2 240 fault";
+    case 15: return "K2 239 stale >120ms";
+    case 16: return "K2 240 stale >120ms";
+    case 17: return "K2 239 still moving";
+    case 18: return "K2 240 still moving";
+    case 19: return "CAN STOP TX failed";
+    case 20: return "check ENABLE and reboot";
+    case 21: return "SPD_MAX need 100..4500";
+    case 22: return "SPD_ACC need 50..750";
+    case 23: return "IQ_MAX need 0.1..400";
+    case 24: return "THR_MIN need 0.9..1.1";
+    case 25: return "THR_MAX need 3.5..4.5";
+    case 26: return "K2 239 Iq limit";
+    case 27: return "K2 240 Iq limit";
+    case 28: return "control gap >50ms";
+    case 29: return "drive params changed";
+    case 30: return "select Manual mode";
+    case 31: return "emergency stop active";
+    case 32: return "Rover failsafe active";
+    case 33: return "see Rover PreArm message";
+    case 34: return "arming checks disabled";
+    case 35: return "boot timeout 30s";
+    case 36: return "arm rejected, see Arm msg";
+    case 37: return "manual lock / cancelled";
+    case 38: return "trip, see GV_JUMP";
+    case 39: return "boot arm pending 2s";
+    case 40: return "armed N, STOP";
+    case 41: return "armed, output inhibited";
+    case 42: return "armed, waiting idle 300ms";
+    case 43: return "drive ready";
+    case 44: return "AUTO_ARM changed, reboot";
+    case 45: return "CAN unavailable";
+    case 46: return "armed, wait standstill";
+    case 47: return "auto consumed, manual only";
+    case 48: return "invalid AUTO_ARM setting";
+    case 49: return "K2 speed >=4800";
+    case 50: return "armed, release pedal";
+    default: return "unknown";
+    }
 }
 
-#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-bool GVCP::feedback_ok() const
+uint8_t GVCP::limit_reason() const
 {
-    if (!_can.pair_healthy()) {
-        return false;
-    }
+    if (!_pedal_speed || _enable != 2) { return 20; }
+    if (_spd_max < 100 || _spd_max > 4500) { return 21; }
+    if (_spd_acc < 50 || _spd_acc > 750) { return 22; }
+    if (!isfinite(_iq_max.get()) || _iq_max < 0.1f || _iq_max > 400) { return 23; }
+    if (!isfinite(_thr_min.get()) || _thr_min < 0.9f || _thr_min > 1.1f) { return 24; }
+    if (!isfinite(_thr_max.get()) || _thr_max < 3.5f || _thr_max > 4.5f) { return 25; }
+    return 0;
+}
+
+bool GVCP::speed_limits_valid() const
+{
+    return limit_reason() == 0;
+}
+
+uint8_t GVCP::feedback_reason() const
+{
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_can.motor(0).faults) { return 13; }
+    if (_can.motor(1).faults) { return 14; }
+    if (!_can.online_nodes()) { return 10; }
+    if (!_can.online(0)) { return 11; }
+    if (!_can.online(1)) { return 12; }
     const uint32_t now = AP_HAL::millis();
     for (uint8_t i = 0; i < 2; ++i) {
         const auto &m = _can.motor(i);
-        if (now - m.status1_ms > 120U || now - m.status2_ms > 120U ||
-            fabsf(m.rpm) >= 4800 || fabsf(m.current) >= _iq_max.get()) {
-            return false;
-        }
+        if (now - m.status1_ms > 120U || now - m.status2_ms > 120U) { return 15+i; }
+        if (fabsf(m.rpm) >= 4800) { return 49; }
+        if (fabsf(m.current) >= _iq_max.get()) { return 26+i; }
     }
-    return true;
-}
+    return 0;
+#else
+    return 45;
 #endif
+}
+
+bool GVCP::feedback_ok() const
+{
+    return feedback_reason() == 0;
+}
 
 bool GVCP::owns_driver(uint8_t index) const
 {
@@ -304,49 +390,43 @@ const char *GVCP::controller_error() const
 }
 
 // One source of truth for the local start request and the GCS explanation.
-const char *GVCP::prearm_error() const
+uint8_t GVCP::arm_reason() const
 {
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-    if (!_pedal_speed || _enable != 2) {
-        return "STOP preview: check ENABLE and reboot";
-    }
-    if (!_inputs_ready) {
-        return "pedal or gear pin unavailable";
-    }
-    if (!calibrated()) {
-        return "check THR_MIN and THR_MAX";
-    }
-    if (!speed_limits_valid()) {
-        return "check SPD_MAX, SPD_ACC, IQ_MAX, THR";
-    }
-    if (AP_HAL::millis() - _last_speed_ms > 50) {
-        return "pedal task stale";
-    }
-    if (_gear != Gear::Neutral) {
-        return "select neutral to arm";
-    }
-    if (_pedal_high) {
-        return "pedal >=4.3V: check GND";
-    }
-    if (pedal_trip() && !boot_idle()) {
-        return "pedal jump: check wiring, release pedal";
-    }
-    if (!_prearm_phase || !boot_idle()) {
-        return "need valid idle below THR_MIN";
-    }
-    if (const char *problem = controller_error()) {
-        return problem;
-    }
-    if (!_stop_queued) {
-        return "CAN STOP not queued";
-    }
-    if (!feedback_ok() || !_can.pair_stopped()) {
-        return "axle still moving";
-    }
-    return _zero_confirmed ? nullptr : "hold below THR_MIN for 300 ms";
+    if (const uint8_t why = limit_reason()) { return why; }
+    if (!_inputs_ready) { return 9; }
+    if (AP_HAL::millis() - _last_speed_ms > 50) { return 28; }
+    if (_pedal_high) { return 7; }
+    if (!_throttle_valid) { return 6; }
+    if (_candidate == Gear::Forward) { return 2; }
+    if (_candidate == Gear::Reverse) { return 3; }
+    if (_gear != Gear::Neutral) { return 4; }
+    if (!_prearm_phase || !boot_idle()) { return 5; }
+    if (const uint8_t why = feedback_reason()) { return why; }
+    if (!_stop_queued) { return 19; }
+    if (fabsf(_can.motor(0).rpm) > 10) { return 17; }
+    if (fabsf(_can.motor(1).rpm) > 10) { return 18; }
+    return _zero_confirmed ? 0 : 8;
 #else
-    return "CAN unavailable";
+    return 45;
 #endif
+}
+
+const char *GVCP::prearm_error() const
+{
+    const uint8_t code = arm_reason();
+    return code ? reason_text(code) : nullptr;
+}
+
+uint8_t GVCP::drive_reason() const
+{
+    if (pedal_trip()) { return 38; }
+    if (_prearm_phase) { return 41; }
+    if (_gear == Gear::Invalid) { return 4; }
+    if (_gear == Gear::Neutral) { return 40; }
+    if (_ready) { return 43; }
+    if (!boot_idle()) { return 50; }
+    return _zero_timing ? 42 : 46;
 }
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
@@ -359,15 +439,28 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
         !is_zero(_saved_iq - _iq_max.get()) || !is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v);
     if (_boot_auto) {
         const bool pair = feedback_ok() && _can.pair_stopped();
-        if (_auto_arm != 1 || output_enabled || !manual_mode || now - _boot_ms >= 30000U ||
-            !speed_limits_valid() || pedal_trip() || _candidate != Gear::Neutral ||
-            (!first_sample && (changed || elapsed > 50U)) ||
-            _can.motor(0).faults || _can.motor(1).faults ||
-            fabsf(_can.motor(0).rpm) > 10 || fabsf(_can.motor(1).rpm) > 10 ||
-            (_boot_seen_pair && !pair) || (now - _boot_ms >= 500U && !boot_idle()) ||
-            _pedal_high || (_throttle_valid && !boot_idle())) {
+        // Mode 2 waits only for normal gear and pedal positions before countdown.
+        uint8_t why = limit_reason();
+        if (!why && _auto_arm != _boot_mode) { why = 44; }
+        if (!why && output_enabled) { why = 47; }
+        if (!why && !manual_mode) { why = 30; }
+        if (!why && now - _boot_ms >= 30000U) { why = 35; }
+        if (!why && pedal_trip()) { why = 38; }
+        if (!why && !first_sample && changed) { why = 29; }
+        if (!why && !first_sample && elapsed > 50U) { why = 28; }
+        if (!why && _can.motor(0).faults) { why = 13; }
+        if (!why && _can.motor(1).faults) { why = 14; }
+        if (!why && fabsf(_can.motor(0).rpm) > 10) { why = 17; }
+        if (!why && fabsf(_can.motor(1).rpm) > 10) { why = 18; }
+        if (!why && _boot_seen_pair && !pair) { why = feedback_reason(); if (!why) { why = 46; } }
+        if (!why && _candidate == Gear::Invalid) { why = 4; }
+        if (!why && _pedal_high) { why = 7; }
+        if (!why && now - _boot_ms >= 500U && !_throttle_valid) { why = 6; }
+        if (!why && _boot_mode == 1 && _candidate != Gear::Neutral) { why = _candidate == Gear::Forward ? 2 : 3; }
+        if (!why && _boot_mode == 1 && _throttle_valid && !boot_idle()) { why = 5; }
+        if (why) {
             _boot_auto = false;
-            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot arm cancelled, manual only");
+            _boot_failure = why;
         }
         _boot_seen_pair |= pair;
     }
@@ -391,7 +484,7 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
         if (!_prearm_phase) { stop(); }
         _prearm_phase = true;
         _stop_queued = _can.send_speed_pair(0);
-        if (!_stop_queued) { _boot_auto = false; }
+        if (!_stop_queued && _boot_auto) { _boot_auto = false; _boot_failure = 19; }
         if (!manual_mode || elapsed > 50 || !speed_limits_valid() || !_stop_queued ||
             _gear != Gear::Neutral || !feedback_ok() || !boot_idle() || !_can.pair_stopped()) {
             stop();
@@ -472,7 +565,23 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
     }
     _target_rpm = request;
     _stop_queued = false;
-    if (!_can.send_speed_pair(request)) {
+    // VCU-style bounded trim. Never accelerate the slower axle or request hold.
+    _trim = 0;
+    int16_t f_cmd = request;
+    int16_t r_cmd = request;
+    const float magnitude = fabsf(float(request));
+    const float diff = fabsf(front) - fabsf(rear);
+    if (_sync_enabled && magnitude > 100 && fabsf(diff) > 40 &&
+        front * direction > 10 && rear * direction > 10) {
+        const float fast = diff > 0 ? fabsf(front) : fabsf(rear);
+        const float cap = constrain_float(magnitude - fast, 0, 150);
+        const float trim = constrain_float((fabsf(diff)-40)*0.2f, 0, cap);
+        const int16_t cut = int16_t(constrain_float(trim, 0, magnitude-100));
+        _trim = diff > 0 ? cut : -cut;
+        if (diff > 0) { f_cmd -= direction * cut; }
+        else { r_cmd -= direction * cut; }
+    }
+    if (!_can.send_speed_pair(f_cmd, r_cmd)) {
         if (!pedal_trip()) { _trip_window = 67; }
         stop();
         _stop_queued = _can.send_speed_pair(0);
@@ -586,6 +695,8 @@ void GVCP::report(uint32_t now)
     const bool healthy = _pedal_speed ? _can.pair_healthy() : _can.healthy();
     gcs().send_named_float("GV_CAN_OK", healthy ? 1.0f : 0.0f);
     if (_pedal_speed) {
+        gcs().send_named_float("GV_TRIM", float(_trim));
+        gcs().send_named_float("GV_DIFF", fabsf(_can.motor(0).rpm) - fabsf(_can.motor(1).rpm));
         gcs().send_named_float("GV_NODES", float(_can.online_nodes()));
         gcs().send_named_float("GV_R_RPM", _can.motor(1).rpm);
         gcs().send_named_float("GV_R_IQ", _can.motor(1).current);

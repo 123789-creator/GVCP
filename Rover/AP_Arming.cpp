@@ -11,14 +11,23 @@ bool AP_Arming_Rover::mx_can_armable(uint8_t index) const
 void AP_Arming_Rover::gvcp_monitor()
 {
     if (!rover.g2.gvcp.pedal_iq()) {
+        if (rover.g2.gvcp.enabled()) { report_gvcp(AP_HAL::millis()); }
         return;
     }
-    if (_gvcp_request == GVCPRequest::Boot &&
-        (armed || !rover.g2.gvcp.boot_auto_pending() ||
-         SRV_Channels::get_emergency_stop() || rover.failsafe.bits != 0 ||
-         (_boot_counting && !rover.g2.gvcp.can_arm()))) {
-        gvcp_cancel_restart();
+    const auto &v = rover.g2.gvcp;
+    if (_gvcp_request == GVCPRequest::Boot) {
+        uint8_t reason = v.boot_failure();
+        if (!reason && armed) { reason = 47; }
+        if (!reason && SRV_Channels::get_emergency_stop()) { reason = 31; }
+        if (!reason && rover.failsafe.bits != 0) { reason = 32; }
+        if (!reason && v.pedal_trip()) { reason = 38; }
+        if (!reason && _boot_counting) { reason = v.arm_reason(); }
+        if (reason || !v.boot_auto_pending()) {
+            _cancel_code = reason ? reason : 44;
+            gvcp_cancel_restart();
+        }
     }
+    report_gvcp(AP_HAL::millis());
     // STOP is queued by GVCP before this monitor runs. Never turn this
     // latch into an automatic retry, even if a K2 fault occurs as well.
     if (rover.g2.gvcp.pedal_trip()) {
@@ -53,6 +62,47 @@ void AP_Arming_Rover::gvcp_monitor()
     }
 }
 
+// Publish live reason and retained boot cause even if GCS connects after boot.
+void AP_Arming_Rover::report_gvcp(uint32_t now)
+{
+    if (now - _diag_ms < 200U) { return; }
+    _diag_ms = now;
+    const auto &v = rover.g2.gvcp;
+    const bool pending = _gvcp_request == GVCPRequest::Boot;
+    if (!armed && !pending && !_cancel_code) { _cancel_code = 37; }
+    uint8_t why = 0;
+    if (!v.pedal_iq()) { why = 20; }
+    else if (SRV_Channels::get_emergency_stop()) { why = 31; }
+    else if (rover.failsafe.bits) { why = 32; }
+    else if (rover.control_mode != &rover.mode_manual) { why = 30; }
+    else if (armed) { why = v.drive_reason(); }
+    else if (checks_to_perform == 0 || arming_required() == Required::NO) { why = 34; }
+    else {
+        why = v.arm_reason();
+        if (!why && v.pedal_trip()) { why = 38; }
+        if (!why && !AP_Notify::flags.pre_arm_check) { why = 33; }
+        if (!why && pending && _boot_counting) { why = 39; }
+        if (!why && !pending) { why = _cancel_code == 1 ? 1 : 47; }
+    }
+    const uint8_t phase = armed ? 3 : (pending ? (_boot_counting ? 2 : 1) : 0);
+    gcs().send_named_float("GV_WHY", float(why));
+    gcs().send_named_float("GV_CANCEL", float(_cancel_code));
+    gcs().send_named_float("GV_AUTO", float(phase));
+    const bool change = why != _why_code || _cancel_code != _reported_cancel;
+    if ((change && (_why_code == 255 || now - _diag_repeat_ms >= 400U ||
+                    _reported_cancel != _cancel_code)) ||
+        ((!armed || why == 41) && now - _diag_repeat_ms >= 5000U)) {
+        _why_code = why;
+        _reported_cancel = _cancel_code;
+        _diag_repeat_ms = now;
+        if (!armed && _cancel_code && _cancel_code != 1) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GV no auto %u: %s",
+                          unsigned(_cancel_code), GVCP::reason_text(_cancel_code));
+        }
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GV now %u: %s", unsigned(why), GVCP::reason_text(why));
+    }
+}
+
 // Called at 1 Hz after the normal Rover pre-arm checks.
 void AP_Arming_Rover::gvcp_startup()
 {
@@ -65,7 +115,11 @@ void AP_Arming_Rover::gvcp_startup()
         return;
     }
     if (!AP_Notify::flags.pre_arm_check || !rover.g2.gvcp.can_arm()) {
-        if (_boot_counting) { gvcp_cancel_restart(); }
+        if (_boot_counting) {
+            _cancel_code = rover.g2.gvcp.arm_reason();
+            if (!_cancel_code) { _cancel_code = 33; }
+            gvcp_cancel_restart();
+        }
         return;
     }
     const uint32_t now = AP_HAL::millis();
@@ -85,6 +139,7 @@ void AP_Arming_Rover::gvcp_startup()
     if (ok) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot armed, neutral STOP");
     } else {
+        _cancel_code = 36;
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: boot arm failed, manual only");
     }
 }
@@ -189,6 +244,13 @@ bool AP_Arming_Rover::pre_arm_checks(bool report)
 
         // In Manual, GVCP owns both CAN axles. The legacy PWM drive stays disarmed.
         // Keep the platform and mode checks, without the sailboat or waypoint setup.
+        // Reuse the existing 1 Hz pre-arm pass to surface native failure details.
+        const uint32_t now = AP_HAL::millis();
+        if (!_rover_reported || now - _rover_report_ms >= 5000U) {
+            report = true;
+            _rover_report_ms = now;
+            _rover_reported = true;
+        }
         return AP_Arming::pre_arm_checks(report) && mode_checks(report) && oa_check(report);
     }
 

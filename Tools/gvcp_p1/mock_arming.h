@@ -12,6 +12,9 @@ struct {
 } rover;
 struct AP_Arming_Rover {
     enum class Method { GVCP_LOCAL, MAVLINK };
+    enum class Required { NO, YES };
+    Required arming_required() const {return Required::YES;}
+    int checks_to_perform=1;
     bool armed=false;
     bool permit=true;
     unsigned attempts=0;

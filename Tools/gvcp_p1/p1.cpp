@@ -63,6 +63,8 @@ struct CANIface {
     enum CanIOFlags { AbortOnError };
     std::deque<CANFrame> rx;
     bool off=false,full=false;
+    bool permit_trim=false;
+    int front_cmd=0;
     int last_rpm=0;
     bool fail_once=false;
     unsigned queries=0;
@@ -86,7 +88,8 @@ struct CANIface {
         assert(f.data[4]==(rpm?3:0));
         assert(!rpm || (abs(rpm)>=100 && abs(rpm)<=4500));
         assert(!f.data[5] && !f.data[6]);
-        if(sent%2) assert(rpm==last_rpm);
+        if(!(sent%2)) front_cmd=rpm;
+        if(sent%2 && !permit_trim) assert(rpm==last_rpm);
         last_rpm=rpm;
         ++sent;
         if(fail_once && !(sent%2)) {fail_once=false;return 0;}
