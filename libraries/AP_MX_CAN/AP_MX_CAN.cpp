@@ -179,21 +179,21 @@ bool AP_MX_CAN::pair_stopped() const
     return pair_healthy() && fabsf(_motor[0].rpm) <= 10 && fabsf(_motor[1].rpm) <= 10;
 }
 
-bool AP_MX_CAN::send_iq_pair(int16_t deciamps)
+bool AP_MX_CAN::send_speed_pair(int16_t rpm)
 {
     if (_can_iface == nullptr || !_can_iface->is_initialized() || _can_iface->is_busoff() ||
-        deciamps < -4000 || deciamps > 4000 || (deciamps != 0 && !pair_healthy())) {
+        (rpm != 0 && (!pair_healthy() || (rpm > -100 && rpm < 100) || rpm < -4500 || rpm > 4500))) {
         return false;
     }
-    // Same per-motor Iq, RUN and sequence. STOP clears RUN and speed mode.
-    const uint16_t current = uint16_t(32000 + int32_t(deciamps));
-    const uint8_t mode = deciamps == 0 ? 0U : 1U;
+    // GED speed + RUN only above the hold region. Clear both bits to coast.
+    const uint16_t speed = uint16_t(32000 + int32_t(rpm));
+    const uint8_t mode = rpm == 0 ? 0U : 3U;
     const uint8_t seq = _heartbeat++;
-    const bool front = queue_command(first_node, current, 32000U, mode, seq);
-    if (!front && deciamps != 0) {
-        return false; // caller immediately retries STOP on both addresses
+    const bool front = queue_command(first_node, 32000U, speed, mode, seq);
+    if (!front && rpm != 0) {
+        return false; // caller immediately attempts STOP on both nodes
     }
-    const bool rear = queue_command(first_node + 1U, current, 32000U, mode, seq);
+    const bool rear = queue_command(first_node + 1U, 32000U, speed, mode, seq);
     return front && rear;
 }
 

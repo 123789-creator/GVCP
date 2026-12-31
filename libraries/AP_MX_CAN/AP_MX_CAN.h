@@ -13,7 +13,7 @@ public:
 
     void update();
     bool send_stop();
-    bool send_iq_pair(int16_t deciamps);
+    bool send_speed_pair(int16_t rpm);
     uint8_t seen_nodes() const;
     uint8_t online_nodes() const;
     bool pair_healthy() const;

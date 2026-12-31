@@ -20,7 +20,7 @@ void AP_Arming_Rover::gvcp_monitor()
         if (armed) {
             disarm(Method::GVCP_LOCAL, true);
         }
-        const char *msg = "pedal jump: check GND, manual arm required";
+        const char *msg = "speed trip: check GV_JUMP, manual arm required";
         const uint32_t stamp = AP_HAL::millis();
         if (_gvcp_alarm != msg || stamp - _gvcp_notice_ms >= 5000U) {
             _gvcp_alarm = msg;
@@ -33,9 +33,8 @@ void AP_Arming_Rover::gvcp_monitor()
     const uint32_t now = AP_HAL::millis();
     if (problem != nullptr) {
         if (armed && disarm(Method::GVCP_LOCAL, true)) {
-            // Only this disarm can request another automatic arm.
-            _gvcp_request = GVCPRequest::FaultRecovery;
-            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "GVCP: locked, auto retry after checks");
+            gvcp_cancel_restart();
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "GVCP: locked, manual arm required");
         }
         if (_gvcp_alarm != problem || now - _gvcp_notice_ms >= 5000U) {
             _gvcp_alarm = problem;
@@ -51,12 +50,7 @@ void AP_Arming_Rover::gvcp_monitor()
 // Called at 1 Hz after the normal Rover pre-arm checks.
 void AP_Arming_Rover::gvcp_startup()
 {
-    if (!rover.g2.gvcp.pedal_trip() &&
-        _gvcp_request != GVCPRequest::None && !armed && rover.g2.gvcp.pedal_iq() &&
-        rover.control_mode == &rover.mode_manual && rover.g2.gvcp.can_arm() &&
-        AP_Notify::flags.pre_arm_check) {
-        arm(Method::GVCP_LOCAL, true);
-    }
+    gvcp_cancel_restart();
 }
 
 bool AP_Arming_Rover::gvcp_output_enabled() const
@@ -205,7 +199,7 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
     if (rover.g2.gvcp.enabled() &&
         (!rover.g2.gvcp.pedal_iq() || !do_arming_checks || checks_to_perform == 0 ||
          arming_required() == Required::NO ||
-         (method != Method::GVCP_LOCAL && method != Method::MAVLINK))) {
+         method != Method::MAVLINK)) {
         return false;
     }
     if (rover.g2.gvcp.pedal_trip() &&

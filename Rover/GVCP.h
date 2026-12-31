@@ -2,7 +2,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include "BenchPermit.h"
-#include "GVIqRamp.h"
+
 #include "GVPedalJump.h"
 #include <AP_Param/AP_Param.h>
 #include <AP_MX_CAN/AP_MX_CAN.h>
@@ -13,7 +13,8 @@ public:
 
     void init();
     void update(bool manual_mode, bool output_enabled = false);
-    bool pedal_iq() const { return _pedal_iq; }
+    // Retain the dual-drive interlock API used by Rover and GCS.
+    bool pedal_iq() const { return _pedal_speed; }
     const char *controller_error() const;
     const char *prearm_error() const;
     bool can_arm() const { return prearm_error() == nullptr; }
@@ -44,22 +45,31 @@ private:
     AP_Float _iq_start;
     AP_Float _iq_rise;
     AP_Int16 _rpm_max;
+    AP_Int16 _spd_max;
+    AP_Int16 _spd_acc;
+    int16_t _saved_max = 0;
+    int16_t _saved_acc = 0;
+    float _saved_iq = 0;
+    float _speed_ref = 0;
+    uint32_t _split_ms = 0;
+    bool _split = false;
+    bool feedback_ok() const;
 
     uint32_t _button_ms = 0;
     uint32_t _duration_ms = 0;
     uint32_t _presses = 0;
     float _preview_rpm = 0;
     bool _enabled = false;
-    bool _pedal_iq = false;
-    uint32_t _last_iq_ms = 0;
+    bool _pedal_speed = false;
+    uint32_t _last_speed_ms = 0;
     uint8_t _seen_nodes = 0;
     bool _zero_confirmed = false;
     float _last_min_v = 0;
     float _last_max_v = 0;
     bool boot_idle() const;
     bool _prearm_phase = false;
-    bool iq_limits_valid() const;
-    void update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled);
+    bool speed_limits_valid() const;
+    void update_pedal_speed(uint32_t now, bool manual_mode, bool output_enabled);
     bool _inputs_ready = false;
     bool _throttle_valid = false;
     bool _pedal_high = false;
@@ -78,11 +88,8 @@ private:
     float _throttle = 0;
     float _target_rpm = 0;
     float _target_current = 0;
-    GVIqRamp _ramp;
     uint32_t _no_motion_ms = 0;
-    uint32_t _fade_ms = 0;
-    uint16_t _fade_dA = 0;
-    bool _moving = false;
+    bool _timing_stall = false;
     bool _stall = false;
     void reset_ramp();
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS

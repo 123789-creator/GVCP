@@ -19,8 +19,8 @@ static float pedal_deadband_v(float low, float high)
 const AP_Param::GroupInfo GVCP::var_info[] = {
     // @Param: ENABLE
     // @DisplayName: Enable local manual vehicle control
-    // @Description: 1: STOP preview. 2: local start in Manual, signed Iq to axles 239 and 240.
-    // @Values: 0:Disabled,1:STOP preview,2:Local dual Iq
+    // @Description: 1: STOP preview. 2: manual arm, equal signed motor RPM to axles 239 and 240.
+    // @Values: 0:Disabled,1:STOP preview,2:Dual speed
     // @RebootRequired: True
     AP_GROUPINFO("ENABLE", 1, GVCP, _enable, 0),
 
@@ -37,8 +37,8 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     AP_GROUPINFO("THR_MAX", 3, GVCP, _thr_max, 0.0f),
 
     // @Param: IQ_MAX
-    // @DisplayName: Full pedal Iq
-    // @Description: Per-axle amps at full pedal. Mode 2 uses linear current control.
+    // @DisplayName: Measured Iq trip
+    // @Description: Measured absolute Iq trip in mode 2. Not a controller current limit.
     // @Units: A
     // @Range: 0 400
     AP_GROUPINFO("IQ_MAX", 4, GVCP, _iq_max, 0.0f),
@@ -54,16 +54,29 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
 
     // @Param: IQ_RISE
     // @DisplayName: Peak current rise per motor
-    // @Description: Full range S-curve, amperes per second. No bypass.
+    // @Description: Reserved legacy setting, unused in speed mode.
     // @Range: 1 100
     AP_GROUPINFO("IQ_RISE", 11, GVCP, _iq_rise, 40.0f),
 
     // @Param: IQ_START
     // @DisplayName: Optional breakaway current
-    // @Description: Minimum launch target before motion. Zero disables assist. Calibrate on an isolated rig.
+    // @Description: Reserved legacy setting, unused in speed mode.
     // @Units: A
     // @Range: 0 400
     AP_GROUPINFO("IQ_START", 12, GVCP, _iq_start, 0.0f),
+
+    // @Param: SPD_MAX
+    // @DisplayName: Dual speed ceiling
+    // @Description: Maximum magnitude of motor speed. Zero inhibits drive. Minimum enabled value 100.
+    // @Units: RPM
+    // @Range: 0 4500
+    AP_GROUPINFO("SPD_MAX", 13, GVCP, _spd_max, 0),
+
+    // @Param: SPD_ACC
+    // @DisplayName: Speed reference rise rate
+    // @Description: Motor RPM per second. Does not limit motor current.
+    // @Range: 50 750
+    AP_GROUPINFO("SPD_ACC", 14, GVCP, _spd_acc, 750),
 
     AP_GROUPEND
 };
@@ -76,7 +89,7 @@ GVCP::GVCP()
 void GVCP::init()
 {
     _enabled = _enable != 0;
-    _pedal_iq = _enable == 2;
+    _pedal_speed = _enable == 2;
     if (!_enabled) {
         return;
     }
@@ -97,8 +110,8 @@ void GVCP::init()
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: check CAN configuration");
     }
 #endif
-    if (_pedal_iq) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: Smooth43 JUMP, no RPM limit");
+    if (_pedal_speed) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v1 manual arm");
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -114,7 +127,7 @@ bool GVCP::calibrated() const
 bool GVCP::boot_idle() const
 {
     return _inputs_ready && _throttle_source != nullptr && calibrated() &&
-           (!pedal_trip() || (_throttle_valid && _latest_idle)) &&
+           _throttle_valid && _latest_idle &&
            !_pedal_high && isfinite(_voltage) && _voltage >= 0.0f && _voltage < _thr_min.get();
 }
 
@@ -143,17 +156,17 @@ void GVCP::read_inputs(uint32_t now)
     }
     // Full travel is calibrated independently of the fixed wiring guard.
     // A valid-looking signal from a floating ground remains undetectable.
-    const float latest = _pedal_iq && _throttle_source != nullptr ? _throttle_source->voltage_latest() : _voltage;
-    _pedal_high = _pedal_iq && (latest > pedal_high_v || _voltage > pedal_high_v);
+    const float latest = _pedal_speed && _throttle_source != nullptr ? _throttle_source->voltage_latest() : _voltage;
+    _pedal_high = _pedal_speed && (latest >= pedal_high_v || _voltage >= pedal_high_v);
     _throttle_valid = _inputs_ready && calibrated() && isfinite(_voltage) &&
                       _voltage >= _thr_min - 0.15f;
-    if (_pedal_iq) {
+    if (_pedal_speed) {
         _throttle_valid = _throttle_valid && !_pedal_high && isfinite(latest) &&
                           latest >= _thr_min.get() - 0.15f;
     } else {
         _throttle_valid = _throttle_valid && _voltage <= _thr_max + 0.15f;
     }
-    if (_pedal_iq) {
+    if (_pedal_speed) {
         _latest_idle = _throttle_valid && latest <= pedal_deadband_v(_thr_min.get(), _thr_max.get());
         if (_throttle_valid || (_pedal_high && isfinite(latest) && isfinite(_voltage))) {
             // Also latch a rapid step across the absolute overvoltage limit.
@@ -171,24 +184,22 @@ void GVCP::read_inputs(uint32_t now)
     }
     _throttle = _throttle_valid ?
                 constrain_float((_voltage - _thr_min) / (_thr_max - _thr_min), 0, 1) : 0;
-    if (_throttle_valid && (_pedal_iq ? _voltage <= pedal_deadband_v(_thr_min.get(), _thr_max.get()) : _throttle <= 0.02f)) {
+    if (_throttle_valid && (_pedal_speed ? _voltage <= pedal_deadband_v(_thr_min.get(), _thr_max.get()) : _throttle <= 0.02f)) {
         _throttle = 0;
     }
 }
 
 void GVCP::reset_ramp()
 {
-    _ramp.reset();
+    _speed_ref = 0;
     _target_current = 0;
-    _no_motion_ms = 0;
-    _moving = false;
-    _fade_ms = 0;
-    _fade_dA = 0;
+    _target_rpm = 0;
+    _timing_stall = false;
 }
 
 void GVCP::stop()
 {
-    _target_rpm = 0;
+    _split = false;
     reset_ramp();
     _ready = false;
     _zero_timing = false;
@@ -202,7 +213,7 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
     _duration_ms = 0;
     _preview_rpm = 0;
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-    if (!_enabled || _pedal_iq || busy || !_stop_queued || !_can.stopped() || !_can.config_ok() ||
+    if (!_enabled || _pedal_speed || busy || !_stop_queued || !_can.stopped() || !_can.config_ok() ||
         !isfinite(motor) || !isfinite(type) || !is_zero(motor-1.0f) || !is_zero(type) ||
         !(percent > 0 && percent <= 100 && seconds >= 0.2f && seconds <= 1.0f) ||
         _rpm_max < 100 || _rpm_max > 5000) {
@@ -223,18 +234,36 @@ bool GVCP::button_preview(float motor, float type, float percent, float seconds)
 #endif
 }
 
-bool GVCP::iq_limits_valid() const
+bool GVCP::speed_limits_valid() const
 {
     return _enable == 2 && isfinite(_iq_max.get()) && _iq_max >= 0.1f && _iq_max <= 400 &&
-           isfinite(_iq_start.get()) && _iq_start >= 0 && _iq_start.get() <= _iq_max.get() &&
-           isfinite(_iq_rise.get()) && _iq_rise >= 1 && _iq_rise <= 100;
+           _spd_max >= 100 && _spd_max <= 4500 && _spd_acc >= 50 && _spd_acc <= 750 &&
+           _thr_min >= 0.9f && _thr_min <= 1.1f && _thr_max >= 3.5f && _thr_max <= 4.5f;
 }
+
+#if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
+bool GVCP::feedback_ok() const
+{
+    if (!_can.pair_healthy()) {
+        return false;
+    }
+    const uint32_t now = AP_HAL::millis();
+    for (uint8_t i = 0; i < 2; ++i) {
+        const auto &m = _can.motor(i);
+        if (now - m.status1_ms > 120U || now - m.status2_ms > 120U ||
+            fabsf(m.rpm) >= 4800 || fabsf(m.current) >= _iq_max.get()) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 
 bool GVCP::owns_driver(uint8_t index) const
 {
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     const auto *manager = AP_CANManager::get_singleton();
-    return _pedal_iq && manager && manager->get_driver(index) == &_can;
+    return _pedal_speed && manager && manager->get_driver(index) == &_can;
 #else
     (void)index;
     return false;
@@ -269,7 +298,7 @@ const char *GVCP::controller_error() const
 const char *GVCP::prearm_error() const
 {
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-    if (!_pedal_iq || _enable != 2) {
+    if (!_pedal_speed || _enable != 2) {
         return "STOP preview: check ENABLE and reboot";
     }
     if (!_inputs_ready) {
@@ -278,23 +307,23 @@ const char *GVCP::prearm_error() const
     if (!calibrated()) {
         return "check THR_MIN and THR_MAX";
     }
-    if (!iq_limits_valid()) {
-        return "invalid IQ_MAX, IQ_RISE or IQ_START";
+    if (!speed_limits_valid()) {
+        return "check SPD_MAX, SPD_ACC, IQ_MAX, THR";
     }
-    if (AP_HAL::millis() - _last_iq_ms > 50) {
+    if (AP_HAL::millis() - _last_speed_ms > 50) {
         return "pedal task stale";
     }
-    if (_gear == Gear::Invalid) {
-        return "F/R conflict or unstable";
+    if (_gear != Gear::Neutral) {
+        return "select neutral to arm";
     }
     if (_pedal_high) {
-        return "pedal >4.3V: check GND";
+        return "pedal >=4.3V: check GND";
     }
     if (pedal_trip() && !boot_idle()) {
         return "pedal jump: check wiring, release pedal";
     }
     if (!_prearm_phase || !boot_idle()) {
-        return "need 0 <= pedal < THR_MIN";
+        return "need valid idle below THR_MIN";
     }
     if (const char *problem = controller_error()) {
         return problem;
@@ -302,7 +331,7 @@ const char *GVCP::prearm_error() const
     if (!_stop_queued) {
         return "CAN STOP not queued";
     }
-    if (!_can.pair_stopped()) {
+    if (!feedback_ok() || !_can.pair_stopped()) {
         return "axle still moving";
     }
     return _zero_confirmed ? nullptr : "hold below THR_MIN for 300 ms";
@@ -312,11 +341,16 @@ const char *GVCP::prearm_error() const
 }
 
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
-void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
+void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enabled)
 {
-    const uint32_t elapsed = now - _last_iq_ms;
-    _last_iq_ms = now;
-    if (!is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v)) {
+    const uint32_t elapsed = now - _last_speed_ms;
+    _last_speed_ms = now;
+    if (_saved_max != _spd_max.get() || _saved_acc != _spd_acc.get() ||
+        !is_zero(_saved_iq - _iq_max.get()) || !is_zero(_thr_min.get() - _last_min_v) || !is_zero(_thr_max.get() - _last_max_v)) {
+        if (output_enabled && !pedal_trip()) { _trip_window = 61; }
+        _saved_max = _spd_max.get();
+        _saved_acc = _spd_acc.get();
+        _saved_iq = _iq_max.get();
         _last_min_v = _thr_min.get();
         _last_max_v = _thr_max.get();
         stop();
@@ -331,9 +365,9 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     if (!output_enabled) {
         if (!_prearm_phase) { stop(); }
         _prearm_phase = true;
-        _stop_queued = _can.send_iq_pair(0);
-        if (!manual_mode || elapsed > 50 || !iq_limits_valid() || !_stop_queued ||
-            _gear == Gear::Invalid || !boot_idle() || !_can.pair_stopped()) {
+        _stop_queued = _can.send_speed_pair(0);
+        if (!manual_mode || elapsed > 50 || !speed_limits_valid() || !_stop_queued ||
+            _gear != Gear::Neutral || !feedback_ok() || !boot_idle() || !_can.pair_stopped()) {
             stop();
         } else if (!_zero_timing) {
             _zero_ms = now;
@@ -351,82 +385,73 @@ void GVCP::update_pedal_iq(uint32_t now, bool manual_mode, bool output_enabled)
     const float rear = _can.motor(1).rpm;
     const bool in_gear = _gear == Gear::Forward || _gear == Gear::Reverse;
     const int8_t direction = _gear == Gear::Reverse ? -1 : 1;
-    if (_throttle_valid && is_zero(_throttle) && _can.pair_stopped()) {
-        _stall = false;
+    uint8_t fault = 0;
+    if (!manual_mode || elapsed > 50 || !speed_limits_valid() || !_throttle_valid) {
+        fault = 62;
+    } else if (!feedback_ok()) {
+        fault = 63;
+    } else if (in_gear && (front * direction < -10 || rear * direction < -10)) {
+        fault = 64;
+    } else if (_ready && fabsf(front - rear) > 300) {
+        if (!_split) {
+            _split_ms = now;
+            _split = true;
+        } else if (now - _split_ms >= 300U) {
+            fault = 65;
+        }
+    } else {
+        _split = false;
     }
-    if (pedal_trip() || !manual_mode || elapsed > 50 || !iq_limits_valid() || !_throttle_valid || _stall ||
-        _gear == Gear::Invalid || !_can.pair_healthy() ||
-        (in_gear && (front * direction < -10 || rear * direction < -10))) {
+    if (fault && !pedal_trip()) { _trip_window = fault; }
+    if (pedal_trip() || !in_gear) {
         stop();
     } else if (!_ready) {
-        // Confirm a valid released input after output permission and interruptions.
-        // Once driving, lifting and reapplying the pedal while coasting is allowed.
-        _ready = false;
-        if (!is_zero(_throttle) || !_latest_idle || !_can.pair_stopped()) {
+        if (!boot_idle() || !_can.pair_stopped()) {
             stop();
         } else if (!_zero_timing) {
             _zero_timing = true;
             _zero_ms = now;
-        } else {
-            _zero_confirmed = now - _zero_ms >= 300;
-            _ready = output_enabled && in_gear && _zero_confirmed;
+        } else if (now - _zero_ms >= 300U) {
+            _ready = true;
+            _stall = false;
         }
     }
 
-    int16_t da = 0;
-    if (!_ready || !in_gear || is_zero(_throttle)) {
+    int16_t request = 0;
+    const float demand = _throttle * _spd_max.get();
+    if (!_ready || demand < 100 || _latest_idle) {
         reset_ramp();
     } else {
-        const float f = front * direction;
-        const float r = rear * direction;
-        const uint16_t normal = uint16_t(_throttle * _iq_max.get() * 10.0f);
-        uint16_t demand = normal;
-        if (!_moving && (f > 10.0f || r > 10.0f)) {
-            // Never introduce a boost when the pedal is reapplied while coasting.
-            _moving = true;
-            _fade_dA = uint16_t(fabsf(_target_current) * 10.0f + 0.5f);
-            const uint16_t assist = uint16_t(_iq_start.get() * 10.0f);
-            if (_fade_dA > assist) {
-                _fade_dA = assist;
-            }
+        // Avoid requesting a lower speed while rolling faster than demand.
+        // Both K2 units must independently enforce regen and current limits.
+        const float delta = float(_spd_acc.get()) * float(elapsed) * 0.001f;
+        _speed_ref = constrain_float(_speed_ref + delta, 0, demand);
+        if (_speed_ref >= 100 && front * direction <= _speed_ref + 50 &&
+            rear * direction <= _speed_ref + 50) {
+            request = direction * int16_t(_speed_ref + 0.5f);
         }
-        if (!_moving) {
-            const uint16_t floor_dA = uint16_t(_iq_start.get() * 10.0f);
-            if (floor_dA > demand) {
-                demand = floor_dA;
-            }
-        } else if (_fade_ms < 500U) {
-            _fade_ms += elapsed;
-            if (_fade_ms < 500U && _fade_dA > normal) {
-                demand += uint16_t(uint32_t(_fade_dA - normal) * (500U - _fade_ms) / 500U);
-            }
-        }
-        const uint16_t max_dA = uint16_t(_iq_max.get() * 10.0f);
-        da = direction * int16_t(_ramp.step(demand > max_dA ? max_dA : demand,
-                                             elapsed, _iq_rise.get()));
-        if (da != 0 && (f <= 10.0f || r <= 10.0f)) {
-            _no_motion_ms += elapsed;
-            if (_no_motion_ms >= 2000U) {
+        if (request != 0 && (fabsf(front) <= 10 || fabsf(rear) <= 10)) {
+            if (!_timing_stall) {
+                _timing_stall = true;
+                _no_motion_ms = now;
+            } else if (now - _no_motion_ms >= 2000U) {
                 _stall = true;
+                _trip_window = 66;
                 stop();
-                da = 0;
-                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: no motion, release pedal");
+                request = 0;
             }
         } else {
-            _no_motion_ms = 0;
+            _timing_stall = false;
         }
     }
-    _target_current = da * 0.1f;
+    _target_rpm = request;
     _stop_queued = false;
-    if (da != 0 && _can.send_iq_pair(da)) {
-        return;
-    }
-    if (da != 0) {
+    if (!_can.send_speed_pair(request)) {
+        if (!pedal_trip()) { _trip_window = 67; }
         stop();
-    }
-    _stop_queued = _can.send_iq_pair(0);
-    if (!_stop_queued) {
-        stop();
+        _stop_queued = _can.send_speed_pair(0);
+    } else {
+        _stop_queued = request == 0;
     }
 }
 #endif
@@ -440,8 +465,8 @@ void GVCP::update(bool manual_mode, bool output_enabled)
     read_inputs(now);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     _can.update();
-    if (_pedal_iq) {
-        update_pedal_iq(now, manual_mode, output_enabled);
+    if (_pedal_speed) {
+        update_pedal_speed(now, manual_mode, output_enabled);
         report(now);
         return;
     }
@@ -509,11 +534,12 @@ void GVCP::report(uint32_t now)
         return;
     }
     _last_report_ms = now;
-    gcs().send_named_float("GV_IQ_MODE", _pedal_iq ? 1.0f : 0.0f);
-    if (!_pedal_iq) {
+    gcs().send_named_float("GV_IQ_MODE", 0.0f);
+    gcs().send_named_float("GV_SPEED", _pedal_speed ? 1.0f : 0.0f);
+    if (!_pedal_speed) {
         gcs().send_named_float("GV_BLOCK", float(blocks()));
     }
-    if (_pedal_iq) {
+    if (_pedal_speed) {
         gcs().send_named_float("GV_STALL", _stall ? 1.0f : 0.0f);
         gcs().send_named_float("GV_JUMP", float(_trip_window));
         gcs().send_named_float("GV_THR_HI", _pedal_high ? 1.0f : 0.0f);
@@ -527,13 +553,13 @@ void GVCP::report(uint32_t now)
     gcs().send_named_float("GV_IQ_REQ", _target_current);
 #if HAL_CANMANAGER_ENABLED && HAL_MAX_CAN_PROTOCOL_DRIVERS
     gcs().send_named_float("GV_RPM_REQ", _target_rpm);
-    const bool online = _pedal_iq ? (_can.online_nodes() == 3U) : _can.online();
+    const bool online = _pedal_speed ? (_can.online_nodes() == 3U) : _can.online();
     gcs().send_named_float("GV_ONLINE", online ? 1.0f : 0.0f);
-    gcs().send_named_float("GV_TX_Q", (_stop_queued || (_pedal_iq && !is_zero(_target_current))) ? 1.0f : 0.0f);
+    gcs().send_named_float("GV_TX_Q", (_stop_queued || (_pedal_speed && !is_zero(_target_rpm))) ? 1.0f : 0.0f);
     gcs().send_named_float("GV_READY", _ready ? 1.0f : 0.0f);
-    const bool healthy = _pedal_iq ? _can.pair_healthy() : _can.healthy();
+    const bool healthy = _pedal_speed ? _can.pair_healthy() : _can.healthy();
     gcs().send_named_float("GV_CAN_OK", healthy ? 1.0f : 0.0f);
-    if (_pedal_iq) {
+    if (_pedal_speed) {
         gcs().send_named_float("GV_NODES", float(_can.online_nodes()));
         gcs().send_named_float("GV_R_RPM", _can.motor(1).rpm);
         gcs().send_named_float("GV_R_IQ", _can.motor(1).current);
