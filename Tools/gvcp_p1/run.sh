@@ -19,4 +19,4 @@ g++ -std=c++14 -Wall -Wextra -Werror -I"$tmp" -I. -Ilibraries Tools/gvcp_p1/boot
 for scenario in {0..28}; do
     "$tmp/boot" "$scenario"
 done
-echo "PASS 29 boot scenarios including auto arm to +/-2100 RPM and release, neutral STOP, diagnostics, wait mode and bidirectional trim, no delayed restart or fault retry"
+echo "PASS 29 boot scenarios including auto arm to +/-2100 RPM and release, neutral STOP, diagnostics, wait mode and equal signed targets during feedback mismatch, no delayed restart or fault retry"

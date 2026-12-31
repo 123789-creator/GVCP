@@ -179,13 +179,8 @@ bool AP_MX_CAN::pair_stopped() const
     return pair_healthy() && fabsf(_motor[0].rpm) <= 10 && fabsf(_motor[1].rpm) <= 10;
 }
 
-bool AP_MX_CAN::send_speed_pair(int16_t rpm, int16_t rear_rpm)
+bool AP_MX_CAN::send_speed_pair(int16_t rpm)
 {
-    if ((rpm == 0) != (rear_rpm == 0) || (rpm < 0) != (rear_rpm < 0) ||
-        (rear_rpm && rear_rpm > -100 && rear_rpm < 100) ||
-        rear_rpm < -4500 || rear_rpm > 4500 || abs(int(rpm)-int(rear_rpm)) > 150) {
-        return false;
-    }
     if (_can_iface == nullptr || !_can_iface->is_initialized() || _can_iface->is_busoff() ||
         (rpm != 0 && (!pair_healthy() || (rpm > -100 && rpm < 100) || rpm < -4500 || rpm > 4500))) {
         return false;
@@ -198,7 +193,7 @@ bool AP_MX_CAN::send_speed_pair(int16_t rpm, int16_t rear_rpm)
     if (!front && rpm != 0) {
         return false; // caller immediately attempts STOP on both nodes
     }
-    const bool rear = queue_command(first_node + 1U, 32000U, uint16_t(32000 + int32_t(rear_rpm)), mode, seq);
+    const bool rear = queue_command(first_node + 1U, 32000U, speed, mode, seq);
     return front && rear;
 }
 

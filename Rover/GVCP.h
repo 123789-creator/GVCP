@@ -50,9 +50,6 @@ private:
     uint8_t _boot_failure = 0;
     uint8_t limit_reason() const;
     uint8_t feedback_reason() const;
-    AP_Int8 _sync;
-    bool _sync_enabled = false;
-    int16_t _trim = 0;
     bool _boot_seen_pair = false;
     uint32_t _boot_ms = 0;
     AP_Float _thr_min;

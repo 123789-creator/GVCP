@@ -85,13 +85,7 @@ const AP_Param::GroupInfo GVCP::var_info[] = {
     // @RebootRequired: True
     AP_GROUPINFO("AUTO_ARM", 15, GVCP, _auto_arm, 0),
 
-    // @Param: SYNC
-    // @DisplayName: Faster axle speed trim
-    // @Description: Reduce only the faster command above a 40 RPM difference. Bench verification required.
-    // @Values: 0:Equal targets,1:Reduce faster
-    // @RebootRequired: True
-    AP_GROUPINFO("SYNC", 16, GVCP, _sync, 0),
-
+    // Index 16 reserved for retired v3 parameter.
     AP_GROUPEND
 };
 
@@ -106,7 +100,6 @@ void GVCP::init()
     _pedal_speed = _enable == 2;
     _boot_ms = AP_HAL::millis();
     _boot_mode = _auto_arm.get();
-    _sync_enabled = _sync == 1;
     _boot_auto = _pedal_speed && (_boot_mode == 1 || _boot_mode == 2);
     if (!_boot_auto) { _boot_failure = _boot_mode == 0 ? 1 : 48; }
     if (!_enabled) {
@@ -130,7 +123,7 @@ void GVCP::init()
     }
 #endif
     if (_pedal_speed) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v3 boot arm=%u", unsigned(_boot_mode));
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GVCP: P1 DUAL SPEED v4 boot arm=%u", unsigned(_boot_mode));
     } else {
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "GVCP EF preview: STOP only");
     }
@@ -210,7 +203,6 @@ void GVCP::read_inputs(uint32_t now)
 
 void GVCP::reset_ramp()
 {
-    _trim = 0;
     _speed_ref = 0;
     _target_current = 0;
     _target_rpm = 0;
@@ -565,23 +557,8 @@ void GVCP::update_pedal_speed(uint32_t now, bool manual_mode, bool output_enable
     }
     _target_rpm = request;
     _stop_queued = false;
-    // VCU-style bounded trim. Never accelerate the slower axle or request hold.
-    _trim = 0;
-    int16_t f_cmd = request;
-    int16_t r_cmd = request;
-    const float magnitude = fabsf(float(request));
-    const float diff = fabsf(front) - fabsf(rear);
-    if (_sync_enabled && magnitude > 100 && fabsf(diff) > 40 &&
-        front * direction > 10 && rear * direction > 10) {
-        const float fast = diff > 0 ? fabsf(front) : fabsf(rear);
-        const float cap = constrain_float(magnitude - fast, 0, 150);
-        const float trim = constrain_float((fabsf(diff)-40)*0.2f, 0, cap);
-        const int16_t cut = int16_t(constrain_float(trim, 0, magnitude-100));
-        _trim = diff > 0 ? cut : -cut;
-        if (diff > 0) { f_cmd -= direction * cut; }
-        else { r_cmd -= direction * cut; }
-    }
-    if (!_can.send_speed_pair(f_cmd, r_cmd)) {
+    // Both K2 nodes receive one signed setpoint, independent of feedback mismatch.
+    if (!_can.send_speed_pair(request)) {
         if (!pedal_trip()) { _trip_window = 67; }
         stop();
         _stop_queued = _can.send_speed_pair(0);
@@ -695,8 +672,6 @@ void GVCP::report(uint32_t now)
     const bool healthy = _pedal_speed ? _can.pair_healthy() : _can.healthy();
     gcs().send_named_float("GV_CAN_OK", healthy ? 1.0f : 0.0f);
     if (_pedal_speed) {
-        gcs().send_named_float("GV_TRIM", float(_trim));
-        gcs().send_named_float("GV_DIFF", fabsf(_can.motor(0).rpm) - fabsf(_can.motor(1).rpm));
         gcs().send_named_float("GV_NODES", float(_can.online_nodes()));
         gcs().send_named_float("GV_R_RPM", _can.motor(1).rpm);
         gcs().send_named_float("GV_R_IQ", _can.motor(1).current);

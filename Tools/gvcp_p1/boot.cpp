@@ -11,8 +11,6 @@ int main(int argc, char **argv) {
     v._auto_arm.v=test==1?0:1;
     pins.f=pins.r=false;analog.v=.83f;
     if(test>=21) v._auto_arm.v=2;
-    if(test==25 || test==26) v._sync.v=1;
-    bus.permit_trim=v._sync.v==1;
     v.init();
     for(tick=10;tick<=36000;tick+=10) {
         const bool drive=test==19 || test==20 || test==25 || test==26;
@@ -45,8 +43,8 @@ int main(int argc, char **argv) {
         for(int i=0;i<2;++i){
             if(i && ((test==14 && window) || (test==15 && tick>=4100 && tick<4600) ||
                      (test==16 && tick<5000)))continue;
-            const bool trim=bus.permit_trim && tick>=7700 && tick<8000;
-            const int raw=trim ? 32000+dir*((i==(test==25?0:1))?2050:1910) : 32000+(test==17 && window?20:bus.last_rpm);
+            const bool mismatch=(test==25 || test==26) && tick>=7700 && tick<8000;
+            const int raw=mismatch ? 32000+dir*((i==(test==25?0:1))?2050:1910) : 32000+(test==17 && window?20:bus.last_rpm);
             const uint8_t a[]={61,1,0,125,0,125,uint8_t(raw),uint8_t(raw>>8)};
             const uint8_t b[]={70,70,3,uint8_t(test==18 && window),0,0,0,1};
             bus.rx.emplace_back(0x9801d0efU+i,a,8);
@@ -63,8 +61,8 @@ int main(int argc, char **argv) {
             if(tick<4500 || tick>=8000)assert(!bus.last_rpm);
             if(tick==4400)assert(v._ready && arm.armed);
             if(tick>=7700 && tick<8000){
-                assert(bus.last_rpm==dir*(test==26?2080:2100));
-                assert(bus.front_cmd==dir*(test==25?2080:2100));
+                assert(bus.last_rpm==dir*2100);
+                assert(bus.front_cmd==dir*2100);
             }
         }
         if(tick<3000)assert(!arm.armed);
